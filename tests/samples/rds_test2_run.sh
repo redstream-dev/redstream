@@ -4,7 +4,7 @@
 # rds-test2 end to end with its default configs: four copies of the street clip, YOLO11n, the NvSORT tracker,
 # YOLO11n-cls on the vehicles, tiler, OSD and fakesink (--no-display). Checks the exit status, one count line per
 # frame of each source with no more labelled objects than vehicles, vehicles on most frames and labels on most of
-# those, and the totals; prints them and the frame rate. Skips (77) without a ROCm device, without rdsinfer, rdstracker
+# those, and the totals; prints them and the frame rate. Then one source stopped by two SIGINTs: exit status 130. Skips (77) without a ROCm device, without rdsinfer, rdstracker
 # or rdsosd in the build (the 4th, 5th and 6th arguments are 'infer', 'tracker' and 'osd' when it has them), without
 # YOLO11n (tests/models/fetch-yolo11n.sh), YOLO11n-cls (tests/models/fetch-yolo11n-cls.sh) or the street clip
 # (tests/models/fetch-tracker-clip.sh). The output is kept in <work dir>/rds-test2-run.log. The programs are cached
@@ -88,4 +88,46 @@ grep -qE '^label [^ ]+: [0-9]+$' "$log" || fail 'no label counts'
 grep -m 3 '^source ' "$log"
 awk -v n="$lines" -v t0="$t0" -v t1="$t1" 'BEGIN {
   printf "%d frames in %.1f s: %.1f fps (start-up and any compile included)\n", n, t1 - t0, n / (t1 - t0) }'
+
+# one source, SIGINT at frame 100 and a second one as soon as the first was handled (stdout line-buffered, so
+# "Stopping" shows then; GLib runs the handler once for signals that come before it runs): exit status 130. Should the
+# EOS still win the race ("End of stream", status 0), the run is tried again, up to 3 times.
+log2=$work/rds-test2-sigint2.log
+aborted=
+for attempt in 1 2 3; do
+  stdbuf -oL "$app" --no-display "file://$clip" >"$log2" 2>&1 &
+  app_pid=$!
+  for _ in $(seq 1200); do
+    grep -q '^source 0 frame 100:' "$log2" && break
+    kill -0 $app_pid 2>/dev/null || fail 'rds-test2 ended before frame 100'
+    sleep 0.1
+  done
+  grep -q '^source 0 frame 100:' "$log2" || { kill -KILL $app_pid; fail 'no frame 100 within 120 s'; }
+  kill -INT $app_pid
+  for _ in $(seq 2000); do
+    grep -q '^Stopping: sending EOS' "$log2" && break
+    sleep 0.005
+  done
+  kill -INT $app_pid 2>/dev/null || true
+  for _ in $(seq 150); do
+    kill -0 $app_pid 2>/dev/null || break
+    sleep 0.1
+  done
+  if kill -0 $app_pid 2>/dev/null; then
+    kill -KILL $app_pid
+    fail 'rds-test2 still running 15 s after the second SIGINT'
+  fi
+  status=0
+  wait $app_pid || status=$?
+  grep -v '^source ' "$log2" || true
+  if grep -qx 'End of stream' "$log2"; then
+    [ "$status" -eq 0 ] || fail "rds-test2 exited with $status after the end of stream"
+    echo "attempt $attempt: the EOS came before the second SIGINT; again"
+    continue
+  fi
+  [ "$status" -eq 130 ] || fail "rds-test2 exited with $status after a second SIGINT, expected 130"
+  aborted=1
+  break
+done
+[ -n "$aborted" ] || fail 'the EOS came before the second SIGINT in every attempt'
 echo 'ok'
