@@ -125,7 +125,9 @@ GST_PLUGIN_PATH_1_0=build/gst build/samples/rds-test3/rds-test3 \
   file://$PWD/.cache/media/crosswalk-720p.h264 file://$PWD/.cache/media/crosswalk-720p.h264
 ```
 
-`--no-display` runs to a fakesink as fast as it can; `GST_DEBUG=rdstracker:5` adds the tracker's per-frame log.
+`--no-display` runs to a fakesink as fast as it can; `GST_DEBUG=rdstracker:5` adds the tracker's per-frame log. At
+the end it prints the throughput, timed from the first batch (so a model compile isn't counted):
+`Performance: 5420 frames from 4 sources in 120.4 s: 11.3 fps per source, 45.0 fps in total`.
 `--output FILE` writes the tiled, annotated frames to a file instead of a window: `.mp4` (`qtmux`) or `.mkv`
 (`matroskamux`), through `rdsvideoconvert`, `rdsh264enc` and `h264parse`; `--codec h265` uses `rdsh265enc` and
 `h265parse`. It wins over `--no-display`, and the file is finished at the end of the streams or on Ctrl-C:
@@ -394,8 +396,13 @@ build/samples/rds-test3/rds-test3 --dry-run file:///a.mp4   # shows the DeepStre
 build/tools/rds-compile -c config.txt   # pre-builds rdsinfer's MIGraphX program, like trtexec (docs/elements)
 ```
 
-The image targets RDNA2 APUs by default (`HSA_OVERRIDE_GFX_VERSION=10.3.0`, `--build-arg GFX=gfx1030`).
-On other GPUs, pass your gfx target and unset the override.
+The image targets RDNA2 APUs by default (`--build-arg GFX=gfx1030`, with `HSA_OVERRIDE_GFX_VERSION=10.3.0`). On a GPU
+that ROCm supports, pass its target and an empty override; the build stops if the target changes but the default
+override stays:
+
+```bash
+docker build -f docker/Dockerfile.dev --build-arg GFX=gfx1100 --build-arg HSA_OVERRIDE_GFX_VERSION= -t redstream:dev .
+```
 
 ## Contributing
 

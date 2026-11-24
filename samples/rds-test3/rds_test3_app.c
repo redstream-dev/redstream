@@ -48,6 +48,11 @@
  *
  * ("roi" or "lc" left out when the source's config has no such rule).
  *
+ * At the end (also after Ctrl-C or an error) it prints the throughput, timed from the first batch out of the
+ * inference element, so the model's load or compile is left out:
+ *
+ *   Performance: <frames> frames from <n> sources in <s> s: <f> fps per source, <t> fps in total
+ *
  * SPDX-License-Identifier: MIT */
 #include <glib-unix.h>
 #include <math.h>
@@ -323,11 +328,35 @@ append_analytics (GString * line, NvDsFrameMeta * frame_meta)
   }
 }
 
+/* the frames counted, for the throughput line at the end */
+typedef struct
+{
+  GMutex lock;
+  guint64 frames;
+  gint64 first_us;              /* monotonic time of the first batch; 0: none yet */
+  gint64 last_us;               /* ... and of the last one */
+} Throughput;
+
 typedef struct
 {
   CountedClasses ids;
   gboolean analytics;
+  Throughput *throughput;
 } CountOptions;
+
+/* the throughput line; nothing without at least two batches (no time between them to divide by) */
+static void
+print_throughput (Throughput * tp, guint num_sources)
+{
+  gdouble secs;
+
+  g_mutex_lock (&tp->lock);
+  secs = (tp->last_us - tp->first_us) / 1e6;
+  if (tp->first_us != 0 && secs > 0)
+    g_print ("Performance: %" G_GUINT64_FORMAT " frames from %u sources in %.1f s: %.1f fps per source, "
+        "%.1f fps in total\n", tp->frames, num_sources, secs, tp->frames / secs / num_sources, tp->frames / secs);
+  g_mutex_unlock (&tp->lock);
+}
 
 /* Before the tiler (it merges the batch into one frame meta): one line per frame with its object counts, and with
  * --analytics-config its analytics. */
@@ -341,6 +370,14 @@ count_objects_probe (GstPad * pad G_GNUC_UNUSED, GstPadProbeInfo * info, gpointe
 
   if (batch_meta == NULL)
     return GST_PAD_PROBE_OK;
+  g_mutex_lock (&opts->throughput->lock);
+  opts->throughput->last_us = g_get_monotonic_time ();
+  if (opts->throughput->first_us == 0)
+    opts->throughput->first_us = opts->throughput->last_us;
+  else
+    /* the first batch only starts the clock: its frames came before the time measured */
+    opts->throughput->frames += batch_meta->num_frames_in_batch;
+  g_mutex_unlock (&opts->throughput->lock);
   line = g_string_new (NULL);
   nvds_acquire_meta_lock (batch_meta);
   for (NvDsMetaList * l_frame = batch_meta->frame_meta_list; l_frame != NULL; l_frame = l_frame->next) {
@@ -565,7 +602,10 @@ run_pipeline (gchar ** uris, guint num_sources, const gchar * pgie_config, const
   else if (!display)
     g_object_set (element_for (factories, elements, n_factories, "fakesink"), "sync", FALSE, NULL);
 
-  CountOptions count_opts = { lookup_counted_classes (pgie_config), analytics != NULL };
+  Throughput throughput = { 0 };
+
+  g_mutex_init (&throughput.lock);
+  CountOptions count_opts = { lookup_counted_classes (pgie_config), analytics != NULL, &throughput };
   GstPad *count_pad = gst_element_get_static_pad (analytics ? analytics : tracker ? tracker : pgie, "src");
 
   gst_pad_add_probe (count_pad, GST_PAD_PROBE_TYPE_BUFFER, count_objects_probe, &count_opts, NULL);
@@ -623,6 +663,7 @@ run_pipeline (gchar ** uris, guint num_sources, const gchar * pgie_config, const
   /* an error, the EOS timeout or a second Ctrl-C: the muxer never finished the file (an .mp4 has no index then) */
   if (output->file && !state.eos)
     g_printerr ("%s is not finished (no end of stream)\n", output->file);
+  print_throughput (&throughput, num_sources);
 
   if (state.eos_timeout)
     g_source_remove (state.eos_timeout);
@@ -630,6 +671,7 @@ run_pipeline (gchar ** uris, guint num_sources, const gchar * pgie_config, const
   g_ptr_array_unref (state.mux_pads);
   g_main_loop_unref (state.loop);
   gst_object_unref (pipeline);
+  g_mutex_clear (&throughput.lock);
   if (state.error)
     return 1;
   return state.aborted && !state.eos ? 128 + SIGINT : 0;

@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 # Usage: rds_test3_run.sh <rds-test3> <source dir> <work dir> [infer] [tracker] [osd]
 # rds-test3 end to end: four copies of the street clip, YOLO11n, the NvSORT tracker, tiler, OSD and fakesink
-# (--no-display). Checks the exit status, one count line per frame of each source, and that most frames have objects;
-# prints the frame rate. Skips (77) without a ROCm device, without rdsinfer, rdstracker or rdsosd in the build (the 4th,
+# (--no-display). Checks the exit status, one count line per frame of each source, that most frames have objects and
+# the app's throughput line; prints the frame rate. Skips (77) without a ROCm device, without rdsinfer, rdstracker or rdsosd in the build (the 4th,
 # 5th and 6th arguments are 'infer', 'tracker' and 'osd' when it has them), without YOLO11n (tests/models/fetch-yolo11n.sh) or without
 # the street clip (tests/models/fetch-tracker-clip.sh). The output is kept in <work dir>/rds-test3-run.log.
 # bash for seq and date +%N (GNU coreutils). The clip's path goes into file:// URIs unescaped: source trees whose path
@@ -70,6 +70,13 @@ echo "$lines frames: $with_objects with objects, $with_people with people"
 [ $((with_objects * 10)) -ge $((lines * 9)) ] || fail 'objects on less than 90% of the frames'
 [ $((with_people * 10)) -ge $((lines * 9)) ] || fail 'people on less than 90% of the frames'
 grep -m 3 '^source ' "$log"
+
+# the throughput line: every frame but the first batch's (it starts the clock), for all the sources
+perf='^Performance: [0-9]+ frames from '$SOURCES' sources in [0-9]+\.[0-9] s: [0-9]+\.[0-9] fps per source, [0-9]+\.[0-9] fps in total$'
+[ "$(grep -cE "$perf" "$log" || true)" -eq 1 ] || fail 'no throughput line, or not in the expected format'
+counted=$(sed -nE 's/^Performance: ([0-9]+) frames .*/\1/p' "$log")
+[ "$counted" -lt "$lines" ] && [ "$counted" -ge $((lines - SOURCES)) ] ||
+  fail "throughput line counts $counted frames, expected $((lines - SOURCES)) to $((lines - 1))"
 awk -v n="$lines" -v t0="$t0" -v t1="$t1" 'BEGIN {
   printf "%d frames in %.1f s: %.1f fps (start-up and any compile included)\n", n, t1 - t0, n / (t1 - t0) }'
 echo 'ok'
