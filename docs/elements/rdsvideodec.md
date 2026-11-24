@@ -61,7 +61,9 @@ The element can still be used by name with either.
 ## Properties
 
 `gpu-id`, `cudadec-memtype` and `num-extra-surfaces` are read when the decoder starts (READY to PAUSED). A new value
-set later is stored, without a warning, and used at the next start; it doesn't change a running decoder. The other
+set later is stored, without a warning, and used at the next start; it doesn't change a running decoder. Their flags
+are DeepStream 8.0's nvv4l2decoder's: `gst-inspect-1.0` shows them "changeable only in NULL or READY"
+(`GST_PARAM_MUTABLE_READY`), but the element doesn't refuse a change. The other
 properties can change while playing and apply from the next frame. A value outside a property's range is refused by
 GObject with a GLib warning.
 
