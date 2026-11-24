@@ -6,6 +6,7 @@
 # checked with gst-discoverer-1.0 (the container and codec, the duration) and decoded with rdsvideodec, counting the
 # frames: the whole clip's file has as many frames as the clip (decoded the same way) and lasts as long; the
 # interrupted file has one frame per count line printed and is finished (its duration known: the mp4's moov written).
+# Then H.264 into an .mkv with a second SIGINT before the EOS gets through: exit status 130, the file not finished.
 # Prints the frame counts, durations and file sizes. Skips (77) as rds_test3_run.sh does, and without the VA H.264 and
 # H.265 encoders. Logs and files are kept in <work dir>/rds-test3-output/. The clip's path goes into a file:// URI
 # unescaped: source trees whose path has spaces or '%' are not supported.
@@ -139,4 +140,47 @@ grep -qx 'End of stream' "$log" || fail 'no end of stream after SIGINT'
 printed=$(grep -c '^source 0 frame ' "$log" || true)
 [ "$printed" -lt "$clip_frames" ] || fail 'SIGINT came after the whole clip'
 check_file "$file" video/quicktime video/x-h265 "$printed" qtdemux h265parse
+
+# a second SIGINT while the EOS is on its way: the app stops at once, the file is not finished, and the exit status is
+# 130 (128 + SIGINT). stdout is line-buffered (stdbuf) so "Stopping" shows when the first one was handled: GLib runs
+# the handler once for signals that come before it runs. Should the EOS still win the race (the log then has "End of
+# stream", status 0), the run is tried again, up to 3 times.
+file=$dir/h264-sigint2.mkv
+log=$dir/$(basename "$file").log
+aborted=
+for attempt in 1 2 3; do
+  stdbuf -oL "$app" --output "$file" --codec h264 --tracker-config "$tracker" "file://$clip" >"$log" 2>&1 &
+  app_pid=$!
+  for _ in $(seq 1200); do
+    grep -q '^source 0 frame 100:' "$log" && break
+    kill -0 $app_pid 2>/dev/null || fail 'rds-test3 ended before frame 100'
+    sleep 0.1
+  done
+  grep -q '^source 0 frame 100:' "$log" || fail 'no frame 100 within 120 s'
+  kill -INT $app_pid
+  for _ in $(seq 2000); do
+    grep -q '^Stopping: sending EOS' "$log" && break
+    sleep 0.005
+  done
+  kill -INT $app_pid 2>/dev/null || true
+  for _ in $(seq 150); do
+    kill -0 $app_pid 2>/dev/null || break
+    sleep 0.1
+  done
+  kill -0 $app_pid 2>/dev/null && fail 'rds-test3 still running 15 s after the second SIGINT'
+  status=0
+  wait $app_pid || status=$?
+  app_pid=
+  grep -v '^source ' "$log" || true
+  if grep -qx 'End of stream' "$log"; then
+    [ "$status" -eq 0 ] || fail "rds-test3 exited with $status after the end of stream"
+    echo "attempt $attempt: the EOS came before the second SIGINT; again"
+    continue
+  fi
+  grep -q 'is not finished (no end of stream)' "$log" || fail 'no "not finished" after the second SIGINT'
+  [ "$status" -eq 130 ] || fail "rds-test3 exited with $status after a second SIGINT, expected 130"
+  aborted=1
+  break
+done
+[ -n "$aborted" ] || fail 'the EOS came before the second SIGINT in every attempt'
 echo 'ok'

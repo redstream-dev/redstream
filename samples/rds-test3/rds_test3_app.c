@@ -31,7 +31,9 @@
  * Ctrl-C (SIGINT) stops with an EOS: the sources end their streams, and the muxer ends each source that never had a
  * stream (no vsrc_0 yet: such a source never sends an EOS, so the app treats it as already stopped). Should the EOS
  * still not come within 10 s, the app stops anyway and says so; a second Ctrl-C stops at once, also while the
- * pipeline is going to NULL.
+ * pipeline is going to NULL. Exit status: 0 after a clean end (the end of the streams, or the EOS after one Ctrl-C),
+ * 1 after an error (or the EOS timeout with --output), 130 (128 + SIGINT, as a shell reports a process interrupted
+ * by Ctrl-C) after a second Ctrl-C that cut the stop short, the EOS not yet at the sinks.
  *
  * For every frame of every source it prints
  *
@@ -375,6 +377,7 @@ typedef struct
   guint eos_timeout;
   const gchar *output_file;     /* --output, or NULL */
   gboolean eos;                 /* the EOS reached the sinks */
+  gboolean aborted;             /* a second Ctrl-C stopped the run */
 } BusState;
 
 static void
@@ -417,6 +420,7 @@ on_sigint (gpointer user_data)
   BusState *state = user_data;
 
   if (!g_atomic_int_compare_and_exchange (&state->stopping, FALSE, TRUE)) {
+    state->aborted = TRUE;
     g_main_loop_quit (state->loop);
     return G_SOURCE_CONTINUE;
   }
@@ -568,7 +572,7 @@ run_pipeline (gchar ** uris, guint num_sources, const gchar * pgie_config, const
   gst_object_unref (count_pad);
 
   BusState state = { g_main_loop_new (NULL, FALSE), FALSE, pipeline,
-    g_ptr_array_new_with_free_func (gst_object_unref), FALSE, 0, output->file, FALSE
+    g_ptr_array_new_with_free_func (gst_object_unref), FALSE, 0, output->file, FALSE, FALSE
   };
 
   for (guint i = 0; i < num_sources; i++) {
@@ -626,7 +630,9 @@ run_pipeline (gchar ** uris, guint num_sources, const gchar * pgie_config, const
   g_ptr_array_unref (state.mux_pads);
   g_main_loop_unref (state.loop);
   gst_object_unref (pipeline);
-  return state.error ? 1 : 0;
+  if (state.error)
+    return 1;
+  return state.aborted && !state.eos ? 128 + SIGINT : 0;
 }
 
 int
