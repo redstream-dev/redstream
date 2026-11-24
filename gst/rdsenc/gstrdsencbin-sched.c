@@ -154,6 +154,51 @@ allocation_probe (G_GNUC_UNUSED GstPad * pad, GstPadProbeInfo * info, gpointer u
   return GST_PAD_PROBE_OK;
 }
 
+/* The convert's input caps (on the upstream streaming thread, before the convert takes them). System memory at the
+ * output size (NV12) passes through the convert, so the allocation probe never sees a query of its own: upstream's
+ * buffers reach VA as they are, and VA copies plain ones into its pool of the first size (see above), which after a
+ * resize fails (a gst_video_frame_copy critical on a shrink, a failed encode on a grow). So at a size other than the
+ * run's first, passthrough is off and the convert writes into VA's own surfaces; at the first size it is allowed
+ * again, so the common case costs nothing (ours). The first caps of a run also set copy_size, should no allocation
+ * query come (upstream asking none in passthrough). For memory:RDS input the convert never passes through. */
+static GstPadProbeReturn
+convert_caps_probe (GstPad * pad, GstPadProbeInfo * info, gpointer user_data)
+{
+  GstRdsEncBinPrivate *priv = PRIV (GST_RDS_ENC_BIN (user_data));
+  GstEvent *ev = GST_PAD_PROBE_INFO_EVENT (info);
+  GstCaps *caps;
+  const GstStructure *st;
+  VideoSize v = { 0 };
+  GstElement *convert;
+  gboolean off;
+
+  if (GST_EVENT_TYPE (ev) != GST_EVENT_CAPS)
+    return GST_PAD_PROBE_OK;
+  gst_event_parse_caps (ev, &caps);
+  if (caps == NULL || gst_caps_is_empty (caps))
+    return GST_PAD_PROBE_OK;
+  st = gst_caps_get_structure (caps, 0);
+  (void) gst_structure_get_int (st, "width", &v.width);
+  (void) gst_structure_get_int (st, "height", &v.height);
+  g_mutex_lock (&priv->probe_lock);
+  if (priv->copy_size.width == 0)
+    priv->copy_size = v;
+  off = v.width != priv->copy_size.width || v.height != priv->copy_size.height;
+  g_mutex_unlock (&priv->probe_lock);
+  convert = gst_pad_get_parent_element (pad);
+  if (convert != NULL) {
+    gboolean was;
+
+    g_object_get (convert, "disable-passthrough", &was, NULL);
+    if (was != off) {
+      GST_DEBUG_OBJECT (user_data, "%dx%d: the convert's passthrough %s", v.width, v.height, off ? "off" : "allowed");
+      g_object_set (convert, "disable-passthrough", off, NULL);
+    }
+    gst_object_unref (convert);
+  }
+  return GST_PAD_PROBE_OK;
+}
+
 /* ---- adding them ---- */
 
 void
@@ -171,4 +216,9 @@ gst_rds_enc_bin_add_sched_probes (GstRdsEncBin * self, GstElement * queue, GstEl
       queue_probe, self, NULL);
   gst_object_unref (pad);
   gst_pad_add_probe (priv->src_ghost, GST_PAD_PROBE_TYPE_EVENT_UPSTREAM, src_event_probe, self, NULL);
+  pad = gst_ghost_pad_get_target (GST_GHOST_PAD (priv->sink_ghost));
+  if (pad != NULL) {
+    gst_pad_add_probe (pad, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, convert_caps_probe, self, NULL);
+    gst_object_unref (pad);
+  }
 }

@@ -3743,6 +3743,94 @@ check_resize_back (const Codec * c, gint w0, gint h0, gint w1, gint h1)
   g_free (desc);
 }
 
+static GstPadProbeReturn
+collect_stream (G_GNUC_UNUSED GstPad * pad, GstPadProbeInfo * info, gpointer user_data)
+{
+  GByteArray *data = user_data;
+  GstMapInfo map;
+
+  g_assert_true (gst_buffer_map (GST_PAD_PROBE_INFO_BUFFER (info), &map, GST_MAP_READ));
+  g_byte_array_append (data, map.data, (guint) map.size);
+  gst_buffer_unmap (GST_PAD_PROBE_INFO_BUFFER (info), &map);
+  return GST_PAD_PROBE_OK;
+}
+
+/* NV12 system memory at the output size, from buffers upstream allocated itself (appsrc: not from the pool the bin
+ * offers): the inner convert passes it through. A resize from @w0x@h0 to @w1x@h1 after 30 frames and back after 60:
+ * every frame is encoded and decodes, at the new sizes (VA copies such frames into a pool made at its first size:
+ * the bin converts them at other sizes, into VA's own surfaces). */
+static void
+check_resize_plain (const Codec * c, gint w0, gint h0, gint w1, gint h1)
+{
+  const gint sizes[3][2] = { {w0, h0}, {w1, h1}, {w0, h0} };
+  gchar *desc = g_strdup_printf ("appsrc name=src format=time ! %s name=enc ! fakesink name=sink sync=false",
+      c->element);
+  GstElement *p = gst_parse_launch (desc, NULL), *src, *sink;
+  GByteArray *data = g_byte_array_new ();
+  GstPad *pad;
+  GArray *sps;
+  guint n = 0, out;
+  gint w = 0, h = 0;
+
+  g_assert_nonnull (p);
+  g_test_message ("%s: NV12 system memory %dx%d -> %dx%d -> %dx%d", c->element, w0, h0, w1, h1, w0, h0);
+  src = gst_bin_get_by_name (GST_BIN (p), "src");
+  sink = gst_bin_get_by_name (GST_BIN (p), "sink");
+  pad = gst_element_get_static_pad (sink, "sink");
+  gst_pad_add_probe (pad, GST_PAD_PROBE_TYPE_BUFFER, collect_stream, data, NULL);
+  gst_object_unref (pad);
+  g_assert_cmpint (gst_element_set_state (p, GST_STATE_PLAYING), !=, GST_STATE_CHANGE_FAILURE);
+  for (guint k = 0; k < 3; k++) {
+    GstVideoInfo info;
+    GstCaps *caps = gst_caps_new_simple ("video/x-raw", "format", G_TYPE_STRING, "NV12", "width", G_TYPE_INT,
+        sizes[k][0], "height", G_TYPE_INT, sizes[k][1], "framerate", GST_TYPE_FRACTION, 30, 1, NULL);
+
+    g_object_set (src, "caps", caps, NULL);
+    g_assert_true (gst_video_info_from_caps (&info, caps));
+    gst_caps_unref (caps);
+    for (guint i = 0; i < 30; i++, n++) {
+      GstBuffer *b = gst_buffer_new_allocate (NULL, GST_VIDEO_INFO_SIZE (&info), NULL);
+
+      gst_buffer_memset (b, 0, (guint8) (16 + (n * 5) % 200), GST_VIDEO_INFO_SIZE (&info));
+      GST_BUFFER_PTS (b) = gst_util_uint64_scale (n, GST_SECOND, 30);
+      GST_BUFFER_DURATION (b) = gst_util_uint64_scale (1, GST_SECOND, 30);
+      g_assert_cmpint (gst_app_src_push_buffer (GST_APP_SRC (src), b), ==, GST_FLOW_OK);
+    }
+  }
+  g_assert_cmpint (gst_app_src_end_of_stream (GST_APP_SRC (src)), ==, GST_FLOW_OK);
+  run_to_eos (p);
+
+  sps = sps_list (data, is_hevc (c));
+  /* one SPS per IDR frame: at least the start and the two size changes, the last at the first size again */
+  g_assert_cmpuint (sps->len, >=, 3);
+  g_assert_cmpuint (g_array_index (sps, RdsTestSps, sps->len - 1).width, ==, (guint) w0);
+  g_array_unref (sps);
+  out = decode_stream (c, data, &w, &h);
+  g_test_message ("%u frames decoded, the last %dx%d", out, w, h);
+  g_assert_cmpuint (out, ==, n);
+  g_assert_cmpint (w, ==, w0);
+  g_assert_cmpint (h, ==, h0);
+
+  g_byte_array_unref (data);
+  gst_object_unref (sink);
+  gst_object_unref (src);
+  gst_object_unref (p);
+  g_free (desc);
+}
+
+/* Both ways: a shrink first (VA's copy would hit a gst_video_frame_copy critical) and a grow first (VA's encode would
+ * fail on a surface of the old size). */
+static void
+test_resize_plain (gconstpointer data)
+{
+  const Codec *c = data;
+
+  if (!require_va (c))
+    return;
+  check_resize_plain (c, 1280, 720, 640, 360);
+  check_resize_plain (c, 640, 360, 1280, 720);
+}
+
 /* There and back: VA's plain-memory copy is made for the first size, so the bin goes back to plain memory there. */
 static void
 test_resize_back (gconstpointer data)
@@ -4132,6 +4220,8 @@ main (int argc, char **argv)
   g_test_add_data_func ("/gpu/enc/resize-h265", &codecs[1], test_resize);
   g_test_add_data_func ("/gpu/enc/resize-back-h264", &codecs[0], test_resize_back);
   g_test_add_data_func ("/gpu/enc/resize-back-h265", &codecs[1], test_resize_back);
+  g_test_add_data_func ("/gpu/enc/resize-plain-h264", &codecs[0], test_resize_plain);
+  g_test_add_data_func ("/gpu/enc/resize-plain-h265", &codecs[1], test_resize_plain);
   g_test_add_data_func ("/gpu/enc/level-renegotiation-h264", &codecs[0], test_level_renegotiation);
   g_test_add_data_func ("/gpu/enc/level-renegotiation-h265", &codecs[1], test_level_renegotiation);
   g_test_add_data_func ("/gpu/enc/restart-h264", &codecs[0], test_restart);

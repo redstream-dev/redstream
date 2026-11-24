@@ -142,7 +142,9 @@ more than twice the frame rate of one thread writing into VA's mapped surfaces).
 holds up to 3 converted NV12 frames in the queue (5 in the pool); the queue adds nothing to the minimum latency and
 makes the maximum unbounded, as any queue without a time limit does. After a resolution change the converter writes
 into VA's own surfaces instead, which is slower (see [Known issues](#known-issues-and-limits)), and into plain memory
-again back at the first size.
+again back at the first size. NV12 system memory at the output size passes through the converter untouched (no
+conversion, no copy of the bin's own) at the run's first size only: at any other size the converter is kept out of
+passthrough and writes VA's surfaces, since upstream's plain buffers would go into VA's copy pool of the first size.
 
 ### Stream
 
@@ -169,7 +171,7 @@ again back at the first size.
 | Sizes | ours | what the VA encoder takes on system memory, read from its sink template: `rdsh264enc` 128 to 4096 on each side (DeepStream 8.0: width 145 and up, up to 4096×4096); `rdsh265enc` width 130 to 8192, height 128 to 4352 (DeepStream 8.0: width 129 and up, up to 8192×8192). The sink pad's caps queries answer only that range (its template stays the converter's), and input caps outside are not-negotiated, at the start or mid-stream, with a GLib warning naming the range, once per run (VA posts nothing, and without the check the inner converter would scale the frames into the range) |
 | Odd sizes | matches nvv4l2h26xenc (DeepStream 8.0) | coded as the next even size, 1281×721 as 1282×722, the SPS cropping the coded picture to it (4:2:0 crops in 2-pixel units); the output caps carry the input size |
 | H.265 conformance window | ours | the SPS before every IDR frame gets the window that crops the coded picture to the input size (rounded up to even), so the stream decodes at the input size. VA on Mesa 25.2.8 pads the width to a multiple of 64 but computes the window from a multiple of 16, so 720x480 would decode 768 wide and 1366x768 1398 wide; DeepStream 8.0's streams decode at the input size. After a resolution change, from the new size |
-| System-memory input | ours | `memory:RDS` and system memory both work; DeepStream 8.0 takes NVMM only |
+| System-memory input | ours | `memory:RDS` and system memory both work, resolution changes included; DeepStream 8.0 takes NVMM only |
 
 <a id="b-frames-va-drops"></a>**B frames VA drops.** The VA encoder silently encodes fewer B frames than `num-B-Frames`
 asks for, or none: none for H.264 with `num-Ref-Frames=1` (0 keeps VA's 3), at most `idrinterval` - 2 for an
@@ -242,9 +244,10 @@ The differences, most of them DeepStream 8.0 bugs the bins don't reproduce (deta
   them with a suppression file of their own (`tests/lsan-va-reconfig.supp.in`): the leak can only be suppressed by
   GStreamer's caps functions, which would hide the bins' own caps leaks in the other subtests.
 - **GStreamer 1.28's `vah26xenc` builds its copy pool for system-memory input once per start**, so after a
-  resolution change it would copy at the old size (a `gst_video_frame_copy` critical on a shrink, a partial frame on a
-  grow). The bins let their converter write plain memory only at a run's first size and VA's own surfaces after a
-  resize, which is slower.
+  resolution change it would copy at the old size (a `gst_video_frame_copy` critical on a shrink, a failed encode or a
+  partial frame on a grow). The bins give VA plain memory only at a run's first size: their converter writes VA's own
+  surfaces after a resize, which is slower, and NV12 system-memory input, which the converter otherwise passes
+  through, is converted into them too.
 - **Setting `bitrate` from a notify handler deadlocks:** a `notify` or `deep-notify` handler of the bin or its VA
   encoder that sets `bitrate`, and runs during a start or a bitrate change, deadlocks, as the lock that orders the two
   is not recursive.
