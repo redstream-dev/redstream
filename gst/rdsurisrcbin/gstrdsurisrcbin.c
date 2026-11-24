@@ -276,6 +276,8 @@ struct _GstRdsUriSrcBin
   GstElement *decodebin;        /* uridecodebin3, from NULL to READY; NULL for RTSP URIs */
   gboolean is_file;             /* the uri is file:// (fixed while not NULL) */
   gboolean is_rtsp;             /* the uri is rtsp*:// (fixed while not NULL) */
+  gchar *run_uri;               /* the uri as checked going from NULL to READY: the path's and every RTSP session's
+                                 * until READY to NULL, whatever uri is set meanwhile */
   RdsUriSrcSession *session;    /* RTSP: the current session, from READY to PAUSED */
   RdsUriSrcSession *retiring;   /* RTSP: the session being stopped, until it is out of the bin */
   RdsUriSrcCodec codec;         /* RTSP: what the parser and decoder were made for (NONE: not made yet) */
@@ -345,7 +347,8 @@ have_source_for (const gchar * scheme)
   return found;
 }
 
-/* The settings NULL to READY checks; FALSE after posting an error naming the property. */
+/* The settings NULL to READY checks; FALSE after posting an error naming the property. TRUE: the uri checked is
+ * run_uri, which the rest of the run uses. */
 static gboolean
 check_settings (GstRdsUriSrcBin * self)
 {
@@ -388,6 +391,10 @@ check_settings (GstRdsUriSrcBin * self)
   }
   if (file_loop && g_strcmp0 (scheme, "file") != 0)
     GST_WARNING_OBJECT (self, "file-loop applies to file:// URIs only; ignored for %s://", scheme);
+  GST_OBJECT_LOCK (self);
+  g_free (self->run_uri);
+  self->run_uri = g_steal_pointer (&uri);
+  GST_OBJECT_UNLOCK (self);
   ok = TRUE;
 
 done:
@@ -918,7 +925,7 @@ make_children (GstRdsUriSrcBin * self)
   gboolean rtsp;
 
   GST_OBJECT_LOCK (self);
-  uri = g_strdup (self->uri);
+  uri = g_strdup (self->run_uri);
   GST_OBJECT_UNLOCK (self);
   scheme = gst_uri_get_protocol (uri);
   rtsp = g_str_has_prefix (scheme, "rtsp");
@@ -1310,7 +1317,8 @@ add_session (GstRdsUriSrcBin * self)
   gchar *uri;
 
   GST_OBJECT_LOCK (self);
-  uri = g_strdup (self->uri);
+  /* the run's uri, not the property: a value set since applies at the next start */
+  uri = g_strdup (self->run_uri);
   settings.uri = uri;
   settings.latency = self->latency;
   settings.drop_on_latency = self->drop_on_latency;
@@ -1546,6 +1554,7 @@ remove_children (GstRdsUriSrcBin * self)
   decodebin = g_steal_pointer (&self->decodebin);
   /* the next start takes the uri again */
   self->is_file = self->is_rtsp = FALSE;
+  g_clear_pointer (&self->run_uri, g_free);
   GST_OBJECT_UNLOCK (self);
   if (decodebin != NULL)
     remove_element (self, decodebin);
@@ -1816,6 +1825,7 @@ gst_rds_uri_src_bin_finalize (GObject * object)
   GstRdsUriSrcBin *self = GST_RDS_URI_SRC_BIN (object);
 
   g_free (self->uri);
+  g_free (self->run_uri);
   for (guint i = 0; i < N_NOOPS; i++)
     g_value_unset (&self->noops[i]);
   rds_urisrc_reconnect_free (self->reconnect);
