@@ -3447,6 +3447,61 @@ test_force_idr_paused (gconstpointer data)
   run_clear (&r);
 }
 
+/* The seek position of force_then_seek: frame 30 */
+#define FLUSH_SEEK_TO (GST_SECOND)
+
+/* force-idr in PAUSED (as force_when_prerolled), then a flushing seek before any frame took the request. */
+static void
+force_then_seek (Run * r)
+{
+  GstElement *p = GST_ELEMENT (gst_object_get_parent (GST_OBJECT (r->enc)));
+
+  force_when_prerolled (r);
+  g_assert_true (gst_element_seek_simple (p, GST_FORMAT_TIME, GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_ACCURATE,
+          FLUSH_SEEK_TO));
+  g_assert_cmpint (gst_element_get_state (p, NULL, NULL, RDS_TEST_MEDIA_TIMEOUT), ==, GST_STATE_CHANGE_SUCCESS);
+  gst_object_unref (p);
+}
+
+/* A flush with a force-idr request pending (set in PAUSED, the frames it would have gone to never reached the VA
+ * encoder): the request is for the next frame into the bin, which is now the first one after the flush. That frame
+ * is an IDR frame with parameter sets and the one force-key-unit event out, no later frame is one (the request is
+ * used once, not kept for later), and nothing crashes. */
+static void
+test_force_idr_flush (gconstpointer data)
+{
+  const Codec *c = data;
+  Run r = {.hook = watch_queue,.prerolled = force_then_seek };
+  gint first = -1;
+
+  if (!require_va (c))
+    return;
+  paused_overrun_at = G_MAXUINT;
+  run_simple (c, "pattern=ball", "", FORCE_FRAMES, &r);
+  gst_clear_object (&paused_queue);
+  for (guint i = 0; i < r.out->len; i++) {
+    const OutBuf *ob = &g_array_index (r.out, OutBuf, i);
+
+    if (ob->pts < FLUSH_SEEK_TO)
+      continue;
+    if (first < 0) {
+      first = (gint) i;
+      g_assert_cmpuint (ob->pts, ==, FLUSH_SEEK_TO);
+      g_assert_true (ob->idr);
+      g_assert_true (ob->headers);
+    } else {
+      g_assert_false (ob->idr);
+    }
+  }
+  g_assert_cmpint (first, >=, 0);
+  g_test_message ("%u frames out, %u after the flush", r.out->len, r.out->len - (guint) first);
+  /* videotestsrc counts num-buffers again after the seek */
+  g_assert_cmpuint (r.out->len - (guint) first, >=, FORCE_FRAMES - FLUSH_SEEK_TO / FRAME_DUR);
+  g_assert_cmpuint (r.fku->len, ==, 1);
+  g_assert_cmpuint (g_array_index (r.fku, OutFku, 0).timestamp, ==, FLUSH_SEEK_TO);
+  run_clear (&r);
+}
+
 /* force-intra too gives an IDR frame (ours: VA can't force a non-IDR intra frame). */
 static void
 test_force_intra (gconstpointer data)
@@ -4067,6 +4122,8 @@ main (int argc, char **argv)
   g_test_add_data_func ("/gpu/enc/force-idr-h265", &codecs[1], test_force_idr);
   g_test_add_data_func ("/gpu/enc/force-idr-paused-h264", &codecs[0], test_force_idr_paused);
   g_test_add_data_func ("/gpu/enc/force-idr-paused-h265", &codecs[1], test_force_idr_paused);
+  g_test_add_data_func ("/gpu/enc/force-idr-flush-h264", &codecs[0], test_force_idr_flush);
+  g_test_add_data_func ("/gpu/enc/force-idr-flush-h265", &codecs[1], test_force_idr_flush);
   g_test_add_data_func ("/gpu/enc/force-intra-h264", &codecs[0], test_force_intra);
   g_test_add_data_func ("/gpu/enc/force-intra-h265", &codecs[1], test_force_intra);
   g_test_add_data_func ("/gpu/enc/force-key-unit-h264", &codecs[0], test_force_key_unit);
