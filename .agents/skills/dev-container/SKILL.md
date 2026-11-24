@@ -10,7 +10,7 @@ All builds and tests run inside `redstream:dev` (ROCm 10.1 + MIGraphX + GStreame
 ## Build / run
 
 ```bash
-docker build -f docker/Dockerfile.dev -t redstream:dev .        # add --build-arg GFX=gfx1100 etc. for other GPUs
+docker build -f docker/Dockerfile.dev -t redstream:dev .        # supported GPUs: --build-arg GFX=gfx1100 --build-arg HSA_OVERRIDE_GFX_VERSION=
 
 RUN="docker run --rm --device=/dev/kfd --device=/dev/dri \
   --group-add $(getent group render | cut -d: -f3) --group-add $(getent group video | cut -d: -f3) \

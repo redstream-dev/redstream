@@ -2,16 +2,26 @@
 # Dev image: ROCm 10.1 + MIGraphX + rocDecode/RPP + GStreamer 1.28 (va, hip, analytics) built from source.
 #
 #   docker build -f docker/Dockerfile.dev -t redstream:dev .
+#   docker build -f docker/Dockerfile.dev --build-arg GFX=gfx1100 --build-arg HSA_OVERRIDE_GFX_VERSION= -t redstream:dev .
 #   docker run -it --rm --device=/dev/kfd --device=/dev/dri \
 #     --group-add $(getent group render | cut -d: -f3) --group-add $(getent group video | cut -d: -f3) \
 #     --security-opt seccomp=unconfined -v $HOME/Workspace:/workspace redstream:dev
 FROM rocm/dev-ubuntu-24.04:10.1.0-full
 
 ARG GST_VERSION=1.28.8
-# GPU arch(s) for the ROCm math libs MIGraphX depends on. Raphael iGPU (gfx1036) runs gfx1030 code
-# via HSA_OVERRIDE_GFX_VERSION=10.3.0.
+# GPU arch for the ROCm math libs MIGraphX depends on. The default is for RDNA2 APUs such as the Raphael iGPU
+# (gfx1036), which ROCm doesn't support: they run gfx1030 code through HSA_OVERRIDE_GFX_VERSION=10.3.0. For a GPU ROCm
+# supports, pass its own target and an empty override (ROCm treats an empty value as unset).
 ARG GFX=gfx1030
+ARG HSA_OVERRIDE_GFX_VERSION=10.3.0
 ENV DEBIAN_FRONTEND=noninteractive
+
+# The default override with another target is a forgotten --build-arg HSA_OVERRIDE_GFX_VERSION=: fail early. (Another
+# override stays allowed, e.g. GFX=gfx1100 with 11.0.0 for an RDNA3 APU.)
+RUN if [ "${GFX}" != gfx1030 ] && [ "${HSA_OVERRIDE_GFX_VERSION}" = 10.3.0 ]; then \
+      echo "GFX=${GFX} with HSA_OVERRIDE_GFX_VERSION=${HSA_OVERRIDE_GFX_VERSION}: for a supported GPU pass" \
+           "--build-arg HSA_OVERRIDE_GFX_VERSION= (empty)" >&2; exit 1; \
+    fi
 
 # MIGraphX lives in its own AMD repo; reuse the core repo's signing key.
 RUN echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/amdrocm.gpg] https://stable.repo.amd.com/rocm/migraphx/packages/ubuntu2404 stable main" \
@@ -46,7 +56,7 @@ RUN git clone --depth 1 --branch ${GST_VERSION} https://gitlab.freedesktop.org/g
 RUN apt-get update && apt-get install -y --no-install-recommends libyaml-dev fonts-dejavu-core \
  && rm -rf /var/lib/apt/lists/*
 
-ENV HSA_OVERRIDE_GFX_VERSION=10.3.0 \
+ENV HSA_OVERRIDE_GFX_VERSION=${HSA_OVERRIDE_GFX_VERSION} \
     LIBVA_DRIVER_NAME=radeonsi \
     PATH=/opt/rocm/bin:/opt/rocm/extras-10/bin:$PATH
 WORKDIR /workspace

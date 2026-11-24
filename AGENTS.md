@@ -103,8 +103,9 @@ docker run -it --rm --device=/dev/kfd --device=/dev/dri \
 Known gotchas:
 
 - `--group-add` needs **numeric host GIDs**; the image has no `render` group.
-- RDNA2 APUs (e.g. gfx1036) need `HSA_OVERRIDE_GFX_VERSION=10.3.0` (set in the image). On officially
-  supported GPUs, unset it.
+- RDNA2 APUs (e.g. gfx1036) need `HSA_OVERRIDE_GFX_VERSION=10.3.0`, the image's default. On officially
+  supported GPUs, build with `--build-arg GFX=<target> --build-arg HSA_OVERRIDE_GFX_VERSION=` (empty: ROCm treats
+  an empty value as unset); the build stops if `GFX` changes but the default override stays.
 - ROCm 10 packages are named `amdrocm-*` and split per gfx target. MIGraphX comes from a separate AMD repo
   (`amdrocm10-migraphx`). Libraries live in `/opt/rocm/core-10.1/lib` and `/opt/rocm/extras-10/lib`;
   `migraphx-driver` is in `/opt/rocm/extras-10/bin`.

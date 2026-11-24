@@ -394,8 +394,13 @@ build/samples/rds-test3/rds-test3 --dry-run file:///a.mp4   # shows the DeepStre
 build/tools/rds-compile -c config.txt   # pre-builds rdsinfer's MIGraphX program, like trtexec (docs/elements)
 ```
 
-The image targets RDNA2 APUs by default (`HSA_OVERRIDE_GFX_VERSION=10.3.0`, `--build-arg GFX=gfx1030`).
-On other GPUs, pass your gfx target and unset the override.
+The image targets RDNA2 APUs by default (`--build-arg GFX=gfx1030`, with `HSA_OVERRIDE_GFX_VERSION=10.3.0`). On a GPU
+that ROCm supports, pass its target and an empty override; the build stops if the target changes but the default
+override stays:
+
+```bash
+docker build -f docker/Dockerfile.dev --build-arg GFX=gfx1100 --build-arg HSA_OVERRIDE_GFX_VERSION= -t redstream:dev .
+```
 
 ## Contributing
 
