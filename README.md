@@ -125,7 +125,9 @@ GST_PLUGIN_PATH_1_0=build/gst build/samples/rds-test3/rds-test3 \
   file://$PWD/.cache/media/crosswalk-720p.h264 file://$PWD/.cache/media/crosswalk-720p.h264
 ```
 
-`--no-display` runs to a fakesink as fast as it can; `GST_DEBUG=rdstracker:5` adds the tracker's per-frame log.
+`--no-display` runs to a fakesink as fast as it can; `GST_DEBUG=rdstracker:5` adds the tracker's per-frame log. At
+the end it prints the throughput, timed from the first batch (so a model compile isn't counted):
+`Performance: 5420 frames from 4 sources in 120.4 s: 11.3 fps per source, 45.0 fps in total`.
 `--output FILE` writes the tiled, annotated frames to a file instead of a window: `.mp4` (`qtmux`) or `.mkv`
 (`matroskamux`), through `rdsvideoconvert`, `rdsh264enc` and `h264parse`; `--codec h265` uses `rdsh265enc` and
 `h265parse`. It wins over `--no-display`, and the file is finished at the end of the streams or on Ctrl-C:
