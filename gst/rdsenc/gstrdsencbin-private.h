@@ -143,7 +143,8 @@ struct _GstRdsEncBinPrivate
   /* per run (object lock): set at READY to PAUSED, cleared at PAUSED to READY */
   const gchar *va_profile;      /* the profile property's VA caps profile */
   guint b_frames;               /* num-B-Frames read at the start */
-  guint b_frames_set;           /* what the VA encoder's b-frames was last set to */
+  guint b_frames_set;           /* what the VA encoder's b-frames was last set to (VA may lower it; the shift follows
+                                 * VA's own value) */
   gboolean b_frames_warned;     /* the Baseline + B frames warning was given */
   gboolean level_warned;        /* the downstream level warning was given */
   gboolean size_warned;         /* the input size warning was given */
@@ -156,7 +157,8 @@ struct _GstRdsEncBinPrivate
   guint32 out_seqnum;           /* the seqnum of VA's last output segment (GST_SEQNUM_INVALID: none) */
   guint64 out_start;            /* and its start, as VA sent it */
   GstClockTime va_shift;        /* VA's timestamp shift on the current output segment */
-  GstClockTime shift;           /* what the src probe removes: va_shift without B frames, else 0 */
+  GstClockTime shift;           /* what the src probe removes: va_shift when VA encodes no B frames, else 0 */
+  gboolean dts_is_pts;          /* VA encodes no B frames on the current output segment: output DTS = PTS */
   VideoSize in_size;            /* the VA encoder's input caps */
   GstClockTime in_since;        /* input PTS of the first frame with in_size (NONE: none yet, or out_size is it) */
   gboolean in_since_pts;        /* in_since is that frame's PTS (FALSE: it had none, in_since is 0) */

@@ -2860,33 +2860,27 @@ input_index (const Run * r, GstClockTime pts)
   return -1;
 }
 
-/* H.264 Main with B frames: VA's timestamps stay (ours: removing the shift would put the first DTS below 0); the
- * output PTS are the input's, reordered, plus the shift VA put on the segment, and DTS increases. */
+/* With B frames: VA's timestamps stay (ours: removing the shift would put the first DTS below 0); the output PTS
+ * are the input's, reordered, plus the shift VA put on the segment, and DTS increases. */
 static void
-test_b_frames_timestamps (void)
+check_b_frames_shifted (const Run * r)
 {
-  const Codec *c = &codecs[0];
-  Run r = { 0 };
-  GstClockTime shift;
+  GstClockTime shift = r->out_seg.start - r->in_seg.start;
   gboolean reordered = FALSE;
   guint64 seen = 0;
 
-  if (!require_va (c))
-    return;
-  run_simple (c, "pattern=ball", "profile=2 num-B-Frames=2", 60, &r);
-  g_assert_cmpuint (r.out->len, ==, 60);
-  shift = r.out_seg.start - r.in_seg.start;
+  g_assert_cmpuint (r->out->len, ==, r->in->len);
   g_assert_cmpuint (shift, ==, 1000 * HOUR);
-  for (guint i = 0; i < r.out->len; i++) {
-    const OutBuf *ob = &g_array_index (r.out, OutBuf, i);
-    gint k = input_index (&r, ob->pts - shift);
+  for (guint i = 0; i < r->out->len; i++) {
+    const OutBuf *ob = &g_array_index (r->out, OutBuf, i);
+    gint k = input_index (r, ob->pts - shift);
 
     g_assert_cmpint (k, >=, 0);
     g_assert_cmpint (k, <, 64);
     g_assert_false (seen & (G_GUINT64_CONSTANT (1) << k));
     seen |= G_GUINT64_CONSTANT (1) << k;
     if (i > 0) {
-      const OutBuf *prev = &g_array_index (r.out, OutBuf, i - 1);
+      const OutBuf *prev = &g_array_index (r->out, OutBuf, i - 1);
 
       g_assert_cmpuint (ob->dts, >, prev->dts);
       reordered |= ob->pts < prev->pts;
@@ -2894,7 +2888,77 @@ test_b_frames_timestamps (void)
     g_assert_cmpuint (ob->dts, <=, ob->pts);
   }
   g_assert_true (reordered);
+}
+
+/* Whether the output has a frame out of PTS order, i.e. B frames. */
+static gboolean
+run_reordered (const Run * r)
+{
+  for (guint i = 1; i < r->out->len; i++) {
+    if (g_array_index (r->out, OutBuf, i).pts < g_array_index (r->out, OutBuf, i - 1).pts)
+      return TRUE;
+  }
+  return FALSE;
+}
+
+/* H.264 Main with B frames VA makes: the default GOP, and the shortest IDR period VA keeps B frames in (3, with B
+ * frames lowered to 1 there) with two references. */
+static void
+test_b_frames_timestamps (void)
+{
+  static const gchar *props[] = {
+    "profile=2 num-B-Frames=2",
+    "profile=2 num-B-Frames=2 idrinterval=3 num-Ref-Frames=2",
+  };
+  const Codec *c = &codecs[0];
+
+  if (!require_va (c))
+    return;
+  for (guint i = 0; i < G_N_ELEMENTS (props); i++) {
+    Run r = { 0 };
+
+    run_simple (c, "pattern=ball", props[i], 60, &r);
+    check_b_frames_shifted (&r);
+    run_clear (&r);
+  }
+}
+
+/* B frames asked for where VA makes none: the bin follows the B frames VA configured, not num-B-Frames, so the
+ * output has the input's timestamps and segment, and DTS = PTS, as without B frames. VA drops them for H.264 with
+ * one reference or an IDR period of 2 or less, makes none with an IDR period of 1 (@must_drop), and drops them
+ * without L1 references (H.265 on VCN 3); where VA does make them, the output is checked as with B frames. */
+static void
+check_b_frames_dropped (const Codec * c, const gchar * props, gboolean must_drop)
+{
+  Run r = { 0 };
+
+  run_simple (c, "pattern=ball", props, 30, &r);
+  if (run_reordered (&r)) {
+    g_assert_false (must_drop);
+    g_test_message ("%s: VA makes B frames with %s", c->element, props);
+    check_b_frames_shifted (&r);
+  } else {
+    g_test_message ("%s: no B frames with %s", c->element, props);
+    check_unshifted (&r);
+  }
   run_clear (&r);
+}
+
+static void
+test_b_frames_dropped (gconstpointer data)
+{
+  const Codec *c = data;
+
+  if (!require_va (c))
+    return;
+  if (is_hevc (c)) {
+    check_b_frames_dropped (c, "num-B-Frames=2", FALSE);
+    check_b_frames_dropped (c, "num-B-Frames=2 idrinterval=1", TRUE);
+  } else {
+    check_b_frames_dropped (c, "profile=2 num-B-Frames=2 num-Ref-Frames=1", TRUE);
+    check_b_frames_dropped (c, "profile=2 num-B-Frames=2 idrinterval=2", TRUE);
+    check_b_frames_dropped (c, "profile=2 num-B-Frames=2 idrinterval=1", TRUE);
+  }
 }
 
 /* copy-meta: the input's batch meta reaches the output buffer of the same frame (with B frames too); without it
@@ -3842,7 +3906,8 @@ restart_play (GstElement * p)
 }
 
 /* One bin, two runs: PLAYING to EOS, READY, PLAYING again with num-B-Frames back to 0 and the input at another size.
- * The first run, with B frames, keeps VA's timestamp shift; the second has the input's timestamps again, the VA
+ * The first run, with B frames (H.264 High; H.265 on VCN 3 gets none from VA), keeps VA's timestamp shift when VA
+ * makes B frames and has the input's timestamps when it doesn't; the second has the input's timestamps again, the VA
  * encoder gets plain memory again from its first frame (VA makes its copy pool once per start, at the run's first
  * size), nothing warns, and the stream decodes to every frame at the new size. */
 static void
@@ -3856,6 +3921,7 @@ test_restart (gconstpointer data)
   RestartRun runs[2], *cur = &runs[0];
   GstCaps *caps;
   gint w = 0, h = 0;
+  gboolean reordered;
 
   if (!require_va (c))
     return;
@@ -3895,7 +3961,16 @@ test_restart (gconstpointer data)
         runs[i].pts->len, GST_TIME_ARGS (runs[i].pts->len > 0 ? g_array_index (runs[i].pts, GstClockTime, 0) : 0),
         runs[i].va_plain, runs[i].va_frames);
   g_assert_cmpuint (runs[0].pts->len, ==, frames);
-  g_assert_cmpuint (g_array_index (runs[0].pts, GstClockTime, 0), >=, HOUR);
+  reordered = FALSE;
+  for (guint i = 1; i < frames; i++)
+    reordered |= g_array_index (runs[0].pts, GstClockTime, i) < g_array_index (runs[0].pts, GstClockTime, i - 1);
+  g_test_message ("run 0: %s", reordered ? "B frames" : "no B frames");
+  if (reordered)
+    g_assert_cmpuint (g_array_index (runs[0].pts, GstClockTime, 0), >=, HOUR);
+  else
+    g_assert_cmpuint (g_array_index (runs[0].pts, GstClockTime, 0), ==, 0);
+  if (!is_hevc (c))
+    g_assert_true (reordered);
   g_assert_cmpuint (runs[1].pts->len, ==, frames);
   for (guint i = 0; i < frames; i++) {
     g_assert_cmpuint (g_array_index (runs[1].pts, GstClockTime, i), ==, gst_util_uint64_scale (i, GST_SECOND, 30));
@@ -3973,6 +4048,8 @@ main (int argc, char **argv)
   g_test_add_data_func ("/gpu/enc/timestamps-seek-h264", &codecs[0], test_timestamps_seek);
   g_test_add_data_func ("/gpu/enc/timestamps-seek-h265", &codecs[1], test_timestamps_seek);
   g_test_add_func ("/gpu/enc/b-frames-timestamps-h264", test_b_frames_timestamps);
+  g_test_add_data_func ("/gpu/enc/b-frames-dropped-h264", &codecs[0], test_b_frames_dropped);
+  g_test_add_data_func ("/gpu/enc/b-frames-dropped-h265", &codecs[1], test_b_frames_dropped);
   g_test_add_data_func ("/gpu/enc/copy-meta-h264", &codecs[0], test_copy_meta);
   g_test_add_data_func ("/gpu/enc/copy-meta-h265", &codecs[1], test_copy_meta);
   g_test_add_data_func ("/gpu/enc/inputs-h264", &codecs[0], test_inputs);
