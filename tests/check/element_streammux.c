@@ -494,17 +494,18 @@ request_direct (GstElement * mux, const gchar * name)
 
 /* A request for a sink_N that exists returns NULL and leaves the existing pad as it was (linked, still the mux's),
  * by gst_element_request_pad_simple (GStreamer core logs a critical for that first) or straight to the element;
- * a name the template can't give returns NULL; sink_%u and NULL still number new pads. */
+ * a name the template can't give, or a number above G_MAXINT - 1, returns NULL; sink_%u and NULL still number new
+ * pads, until G_MAXINT was given. */
 static void
 test_request_pad_names (void)
 {
   /* "sink_", "sink_ 2", "sink_+3" pass core's template check; GstAggregator would read the first as sink_0 */
   static const gchar *bad[] = { "sink_", "sink_ 2", "sink_+3", "sink_x", "sink_1x", "sink_1_", "sink_-1",
-    "sink_4294967296", "src_0", "foo"
+    "sink_4294967296", "sink_2147483647", "src_0", "foo"
   };
   GstElement *mux = gst_element_factory_make ("rdsstreammux", NULL);
   GstPad *src = gst_pad_new ("src", GST_PAD_SRC);
-  GstPad *sink0, *dup, *found, *a, *b;
+  GstPad *sink0, *dup, *found, *a, *b, *hi, *top;
   PadCriticals crit = { 0, 0 };
 
   g_assert_nonnull (mux);
@@ -568,12 +569,26 @@ test_request_pad_names (void)
   g_assert_cmpint (g_atomic_int_get (&crit.not_unique), ==, 0);
   g_assert_cmpint (g_atomic_int_get (&crit.not_object), ==, 0);
 
+  /* the highest number: one below G_MAXINT explicitly, then G_MAXINT automatically, then none left */
+  hi = gst_element_request_pad_simple (mux, "sink_2147483646");
+  g_assert_nonnull (hi);
+  top = gst_element_request_pad_simple (mux, "sink_%u");
+  g_assert_nonnull (top);
+  g_assert_cmpstr (GST_PAD_NAME (top), ==, "sink_2147483647");
+  g_assert_null (gst_element_request_pad_simple (mux, "sink_%u"));
+  g_assert_null (gst_element_request_pad (mux, gst_element_get_pad_template (mux, "sink_%u"), NULL, NULL));
+  g_assert_cmpint (g_atomic_int_get (&crit.not_unique), ==, 0);
+
   gst_element_release_request_pad (mux, a);
   gst_element_release_request_pad (mux, b);
   gst_element_release_request_pad (mux, sink0);
+  gst_element_release_request_pad (mux, hi);
+  gst_element_release_request_pad (mux, top);
   gst_object_unref (a);
   gst_object_unref (b);
   gst_object_unref (sink0);
+  gst_object_unref (hi);
+  gst_object_unref (top);
   gst_object_unref (src);
   gst_object_unref (mux);
   g_test_log_set_fatal_handler (NULL, NULL);

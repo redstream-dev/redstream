@@ -94,8 +94,9 @@ sources](#adding-and-removing-sources).
 
 - **`sink_N` is source N:** the frame meta's `source_id` and `pad_index` are N. A request for `sink_%u` (or no name)
   gets one more than the highest N used so far (GstAggregator's counter), not the lowest free one. A request for a
-  `sink_N` that exists, or for a name other than `sink_` and a decimal number up to 2147483647, returns NULL with a
-  warning in the debug log (`rdsstreammux:2`). The pads are `GstAggregatorPad`s; their own type adds no properties.
+  `sink_N` that exists, or for a name other than `sink_` and a decimal number up to 2147483646, returns NULL with a
+  warning in the debug log (`rdsstreammux:2`), and so does a request for `sink_%u` once `sink_2147483647` was given.
+  The pads are `GstAggregatorPad`s; their own type adds no properties.
 - **Inputs:** `memory:RDS` frames are read in place; system-memory frames are uploaded through a staging surface per
   pad. A `GstVideoCropMeta` on an input is honoured: only that rect is scaled. A batch as input is an element error,
   "Batched input is not supported" (STREAM, NOT_IMPLEMENTED).
