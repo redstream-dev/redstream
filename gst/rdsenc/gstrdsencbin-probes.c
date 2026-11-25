@@ -598,7 +598,12 @@ va_b_frames (GstPad * va_src, guint fallback)
  *   other than the input's is replaced by the input's (ours: VA keeps the old one after a frame-rate change, and
  *   when its caps don't change otherwise it sends none: then va_src_buffer_probe sends them). Caps equal to the last
  *   ones out, or to VA's last ones, while a frame-rate change waits for its first frame by PTS, are those sent again
- *   (sticky events re-sent): no renegotiation, and VA's go out as the last ones did.
+ *   (sticky events re-sent): no renegotiation, and VA's go out as the last ones did. VA's b-frames is read again at
+ *   every CAPS (VA reconfigures before it sends them): a renegotiation can raise it mid-run (downstream allowing more
+ *   than Baseline again, caps_query_probe) or lower it, and DTS = PTS holds only while there are none. The value read
+ *   can be ahead of VA's GOP by one reconfiguration (caps_query_probe sets it during the negotiation that follows the
+ *   GOP), which is harmless: VA's own DTS equals PTS while it reorders nothing. The shift stays as the segment set
+ *   it.
  * - force-key-unit (VA's, before the IDR frame it forced): its timestamp is the frame's PTS, shifted like the
  *   buffers, and the shift is removed from it as from them; its stream time and running time VA computes against its
  *   own (shifted) segment, so they are the input's already.
@@ -617,7 +622,7 @@ va_src_event_probe (GstPad * pad, GstPadProbeInfo * info, gpointer user_data)
   guint b_frames;
   guint32 seqnum;
   GstClockTime va_shift, shift, ts, stream_time, running_time;
-  gboolean again = FALSE, unshift, all_headers;
+  gboolean again = FALSE, unshift, all_headers, changed;
   guint count;
 
   switch (GST_EVENT_TYPE (ev)) {
@@ -664,6 +669,17 @@ va_src_event_probe (GstPad * pad, GstPadProbeInfo * info, gpointer user_data)
       break;
     case GST_EVENT_CAPS:
       gst_event_parse_caps (ev, &caps);
+      /* outside probe_lock: it takes VA's object lock */
+      GST_OBJECT_LOCK (self);
+      b_frames = priv->b_frames_set;
+      GST_OBJECT_UNLOCK (self);
+      b_frames = va_b_frames (pad, b_frames);
+      g_mutex_lock (&priv->probe_lock);
+      changed = priv->dts_is_pts != (b_frames == 0);
+      priv->dts_is_pts = b_frames == 0;
+      g_mutex_unlock (&priv->probe_lock);
+      if (changed)
+        GST_DEBUG_OBJECT (self, "VA's b-frames now %u: output DTS %s", b_frames, b_frames == 0 ? "= PTS" : "VA's");
       g_mutex_lock (&priv->probe_lock);
       if (priv->out_caps != NULL && GST_CLOCK_TIME_IS_VALID (priv->in_since) && priv->in_since_pts
           && (gst_caps_is_equal (caps, priv->out_caps) || (priv->va_caps != NULL

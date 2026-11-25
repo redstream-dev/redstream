@@ -547,9 +547,10 @@ test('element_enc_cpu', element_enc_exe, args : ['-p', '/cpu/enc'],
 # The subtests that reconfigure the VA encoder hit GStreamer 1.28's vah26xenc GstCaps leak, which LeakSanitizer can
 # only match by GStreamer's caps functions: in ASan builds they run as element_enc_reconfig, with
 # lsan-va-reconfig.supp, and element_enc skips them, so a GstCaps leak of ours in the others is still caught. A new
-# subtest that changes the frame rate, the size or the bitrate while playing goes in this list.
+# subtest that changes the frame rate, the size, the bitrate or the profile while playing goes in this list.
 element_enc_reconfig = []
-foreach t : ['live-bitrate', 'framerate-change', 'resize', 'resize-back', 'resize-plain', 'level-renegotiation']
+foreach t : ['live-bitrate', 'framerate-change', 'resize', 'resize-back', 'resize-plain', 'level-renegotiation',
+    'b-frames-mid-run']
   element_enc_reconfig += ['/gpu/enc/@0@-h264'.format(t), '/gpu/enc/@0@-h265'.format(t)]
 endforeach
 element_enc_args = ['-p', '/gpu/enc']

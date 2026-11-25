@@ -179,7 +179,8 @@ asks for, or none: none for H.264 with `num-Ref-Frames=1` (0 keeps VA's 3), at m
 every frame is an IDR frame. The bins read the B frames VA settled on when it configured (its own
 `b-frames`, and `key-int-max` 1 as none) for each output segment, so a stream VA encodes without B frames gets the
 input's timestamps (PTS = DTS = the input PTS) and segment, as with `num-B-Frames=0`, and one with B frames keeps
-VA's. Seen on the gfx1036 iGPU, Mesa 25.2.8: H.264 `num-Ref-Frames=1`, `idrinterval=1` and `idrinterval=2` gave no
+VA's. They read it again at each new output caps: when a renegotiation brings B frames back mid-run (downstream
+allowing more than Baseline again), DTS is VA's from those caps on (the shift stays as the segment set it). Seen on the gfx1036 iGPU, Mesa 25.2.8: H.264 `num-Ref-Frames=1`, `idrinterval=1` and `idrinterval=2` gave no
 B frames with `num-B-Frames=2` and `idrinterval=3` did; H.265 gave none.
 
 ### Errors
