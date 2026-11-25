@@ -41,6 +41,9 @@ The Changeable column of the property tables says when a property can be set:
   the element is started also logs a GLib warning saying so.
 - `read-only`: it can't be set.
 
+Some properties carry DeepStream 8.0's "changeable only in NULL or READY" flag (`GST_PARAM_MUTABLE_READY`) in
+`gst-inspect-1.0` while the element takes them in any state: the Changeable column says what the element really does.
+
 A value outside a property's range is refused by GObject with a GLib warning. A Values cell that starts with a range
 (`0–4294967295`) gives the property's whole range, as GObject checks it; narrower practical limits are in words after
 it (`0–4294967295: a visible ROCm device`). "Debug-log warning" means a

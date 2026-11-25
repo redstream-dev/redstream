@@ -103,8 +103,9 @@ docker run -it --rm --device=/dev/kfd --device=/dev/dri \
 Known gotchas:
 
 - `--group-add` needs **numeric host GIDs**; the image has no `render` group.
-- RDNA2 APUs (e.g. gfx1036) need `HSA_OVERRIDE_GFX_VERSION=10.3.0` (set in the image). On officially
-  supported GPUs, unset it.
+- RDNA2 APUs (e.g. gfx1036) need `HSA_OVERRIDE_GFX_VERSION=10.3.0`, the image's default. On officially
+  supported GPUs, build with `--build-arg GFX=<target> --build-arg HSA_OVERRIDE_GFX_VERSION=` (empty: ROCm treats
+  an empty value as unset); the build stops if `GFX` changes but the default override stays.
 - ROCm 10 packages are named `amdrocm-*` and split per gfx target. MIGraphX comes from a separate AMD repo
   (`amdrocm10-migraphx`). Libraries live in `/opt/rocm/core-10.1/lib` and `/opt/rocm/extras-10/lib`;
   `migraphx-driver` is in `/opt/rocm/extras-10/bin`.
@@ -349,7 +350,8 @@ samples/rds-test2/ clean-room sample with a secondary classifier: YOLO11n, NvSOR
 samples/rds-test3/ clean-room test3-style multi-stream sample (end to end: nvurisrcbin sources, per-frame counts, tiler,
                    OSD, display; --dry-run, --no-display, --output and --codec (encode to an .mp4 or .mkv),
                    --pgie-config, --tracker-config, --analytics-config (with rds_test3_analytics_config.txt, our
-                   analytics config for the street clip), the RTSP options; Ctrl-C stops with an EOS)
+                   analytics config for the street clip), the RTSP options; Ctrl-C stops with an EOS; a throughput
+                   line at the end, timed from the first batch)
 samples/tracker/   our IOU and NvSORT low-level tracker configs for rdstracker (tuned on the street clip)
 tools/rds-compile/ rds-compile: pre-builds rdsinfer's programs (every program of a dynamic batch) with its config
                    parser and engine set (exit 2: all up to date)

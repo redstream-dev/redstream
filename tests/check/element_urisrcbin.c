@@ -1577,6 +1577,41 @@ test_rtsp_restart (void)
   rds_test_rtsp_server_free (s);
 }
 
+/* A URI nothing listens on (the discard port): a session to it fails at once */
+#define DEAD_RTSP_URI "rtsp://127.0.0.1:9/none"
+
+/* uri set in READY, after the path was chosen (NULL to READY): stored, and read back, but the next run in READY ->
+ * PLAYING still plays the URI checked at NULL to READY; it applies at the next start from NULL. */
+static void
+test_rtsp_uri_set_ready (void)
+{
+  RdsTestRtspServer *s;
+  gchar *url, *got = NULL;
+  guint sessions;
+  Run *r;
+
+  RDS_TEST_REQUIRE_GPU ();
+  if ((s = rtsp_server_or_skip ("h264")) == NULL)
+    return;
+  url = rds_test_rtsp_server_url (s, TRUE);
+  r = run_new (url, "select-rtp-protocol", "4", NULL);
+  g_assert_cmpuint (run_pull_size (r, 10, RTSP_W, RTSP_H), ==, 10);
+  sessions = rds_test_rtsp_server_sessions (s);
+  run_stop (r);
+  watch_reset (&r->w);
+
+  g_object_set (r->src, "uri", DEAD_RTSP_URI, NULL);
+  g_object_get (r->src, "uri", &got, NULL);
+  g_assert_cmpstr (got, ==, DEAD_RTSP_URI);
+  g_free (got);
+  g_assert_cmpint (gst_element_set_state (r->pipe, GST_STATE_PLAYING), !=, GST_STATE_CHANGE_FAILURE);
+  g_assert_cmpuint (run_pull_size (r, 10, RTSP_W, RTSP_H), ==, 10);
+  g_assert_cmpuint (rds_test_rtsp_server_sessions (s), ==, sessions + 1);
+  run_free (r);
+  g_free (url);
+  rds_test_rtsp_server_free (s);
+}
+
 /* The connection cut under a playing stream, with no reconnection (rtsp-reconnect-interval 0, the default): rtspsrc
  * takes the closed connection as the end of the stream, so EOS reaches the application through vsrc_0, with no
  * ERROR. */
@@ -2357,6 +2392,40 @@ check_size (Run * r, gint width, gint height)
   gst_caps_unref (caps);
 }
 
+/* uri set while PLAYING: stored (and read back), but the reconnection after a cut still goes to the URI the run
+ * started with, so the stream comes back through a new session to the same server. */
+static void
+test_reconnect_uri_set (void)
+{
+  RdsTestRtspServer *s;
+  gchar *url, *got = NULL;
+  guint n, sessions;
+  Run *r;
+
+  RDS_TEST_REQUIRE_GPU ();
+  if ((s = rtsp_server_or_skip ("h264")) == NULL)
+    return;
+  url = rds_test_rtsp_server_url (s, TRUE);
+  r = recon_new (url, "rtsp-reconnect-interval", RECONNECT_INTERVAL, NULL);
+  wait_buffers (r, 30);
+  g_object_set (r->src, "uri", DEAD_RTSP_URI, NULL);
+  g_object_get (r->src, "uri", &got, NULL);
+  g_assert_cmpstr (got, ==, DEAD_RTSP_URI);
+  g_free (got);
+  sessions = rds_test_rtsp_server_sessions (s);
+  rds_test_rtsp_server_set_relay (s, RDS_RELAY_CUT);
+  log_wait (&r->log, GST_OBJECT (r->src), "rds-reconnect", 1);
+  n = n_buffers (r);
+  log_wait (&r->log, GST_OBJECT (r->src), "rds-reconnected", 1);
+  wait_buffers (r, n + 30);
+  g_assert_cmpuint (check_reconnect_messages (r, -1, NULL), ==, 1);
+  g_assert_cmpuint (rds_test_rtsp_server_sessions (s), ==, sessions + 1);
+  g_assert_cmpuint (log_count (&r->log, NULL, "ERROR"), ==, 0);
+  run_free (r);
+  g_free (url);
+  rds_test_rtsp_server_free (s);
+}
+
 /* The server's picture grows from RTSP_W x RTSP_H to 1280x720 across a cut (ours): a successful reconnection, with
  * new CAPS on vsrc_0 and frames at the new size, and no ERROR. */
 static void
@@ -2957,12 +3026,14 @@ main (int argc, char **argv)
   g_test_add_data_func ("/gpu/urisrcbin/rtsp-h265", "h265", test_rtsp_play);
   g_test_add_func ("/gpu/urisrcbin/rtsp-props", test_rtsp_props);
   g_test_add_func ("/gpu/urisrcbin/rtsp-restart", test_rtsp_restart);
+  g_test_add_func ("/gpu/urisrcbin/rtsp-uri-set-ready", test_rtsp_uri_set_ready);
   g_test_add_func ("/gpu/urisrcbin/rtsp-cut", test_rtsp_cut);
   g_test_add_func ("/gpu/urisrcbin/rtsp-drop-frame-interval", test_rtsp_drop_frame_interval);
   g_test_add_data_func ("/gpu/urisrcbin/rtsp-disable-audio", "true", test_rtsp_disable_audio);
   g_test_add_data_func ("/gpu/urisrcbin/rtsp-keep-audio", "false", test_rtsp_disable_audio);
   g_test_add_func ("/gpu/urisrcbin-reconnect/reconnect-freeze", test_reconnect_freeze);
   g_test_add_func ("/gpu/urisrcbin-reconnect/reconnect-cut", test_reconnect_cut);
+  g_test_add_func ("/gpu/urisrcbin-reconnect/reconnect-uri-set", test_reconnect_uri_set);
   g_test_add_func ("/gpu/urisrcbin-reconnect/reconnect-exhausted", test_reconnect_exhausted);
   g_test_add_func ("/gpu/urisrcbin-reconnect/reconnect-unlimited", test_reconnect_unlimited);
   g_test_add_func ("/gpu/urisrcbin-reconnect/reconnect-attempts-reset", test_reconnect_attempts_reset);

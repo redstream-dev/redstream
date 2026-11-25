@@ -103,7 +103,7 @@ listed; `async-handling` starts at `true` here, as in nvurisrcbin
 
 | Property | Type | Default | Values | Changeable | Description |
 |---|---|---|---|---|---|
-| `uri` | string | `NULL` | a URI | any state (applied at the next start: see [When each value is read](#when-each-value-is-read)) | the source; NULL and the empty string both count as unset. Checked going to READY; see [Errors](#errors). `rtsp*://` URIs (rtsp, rtsps, …) go through the RTSP path, every other one through `uridecodebin3` |
+| `uri` | string | `NULL` | a URI | any state (applied at the next start: see [When each value is read](#when-each-value-is-read)) | the source; NULL and the empty string both count as unset. Checked going to READY (see [Errors](#errors)) and kept for the run: reconnections go to that URI. `rtsp*://` URIs (rtsp, rtsps, …) go through the RTSP path, every other one through `uridecodebin3` |
 | `type` | enum `GstRdsUriSrcBinType` | `auto` | `0` `auto`, `1` `uri`, `2` `rtsp` | any state (applied at the next start: see [When each value is read](#when-each-value-is-read)) | the path follows the URI's scheme whatever the value. `rtsp` with a URI that isn't `rtsp*://` is an error at start (ours: DeepStream 8.0 accepts the URI and plays it) |
 | `file-loop` | boolean | `false` | | any state | play a `file://` URI again from the start at its end, as one stream (see [File loop](#file-loop)). On another URI, a debug-log warning at start, and the URI plays once |
 | `drop-frame-interval` | uint | `0` | 0–30 | any state | keep decoded frames 0, N, 2N, … and drop the rest, counted across file loops, durations unchanged; 0 and 1 keep every frame (DeepStream 8.0 behaviour). Dropped before any conversion; RTSP too |
@@ -180,7 +180,7 @@ accepts a change to any property in any state, without a warning; the value is u
 
 | Property | Read when |
 |---|---|
-| `uri`, `type`, `smart-record` | going from NULL to READY, where the path is chosen and the start checks run (for RTSP, `uri` also at every new session: see [Known issues and limits](#known-issues-and-limits)) |
+| `uri`, `type`, `smart-record` | going from NULL to READY, where the path is chosen and the start checks run. The `uri` checked there is kept for the whole run, until READY to NULL: every RTSP session (READY to PAUSED, each reconnection) uses it. A `uri` set later, in READY or while PLAYING, is stored and read back, and applies at the next start from NULL |
 | `latency`, `drop-on-latency`, `select-rtp-protocol`, `udp-buffer-size`, `disable-audio` | every new RTSP session: going from READY to PAUSED and at each reconnection attempt |
 | `rtsp-reconnect-interval`, `rtsp-reconnect-attempts`, `init-rtsp-reconnect-interval` | going from READY to PAUSED |
 
@@ -272,9 +272,6 @@ CODEC_NOT_FOUND), or with reconnection on, a WARNING and a failed attempt.
 - RTSP: H.264 and H.265 only. Files: whatever `uridecodebin3` decodes, through `rdsvideoconvert` when the decoder isn't
   `rdsvideodec`.
 - `gpu-id` is not passed on: decoding and conversion run on GPU 0.
-- For RTSP, `uri` is read without the start checks for every new session. A `uri` changed while PLAYING is used by the
-  next reconnection attempt, and one changed in READY, after the start chose the RTSP path, is used unvalidated.
-  Change `uri` in NULL only.
 - An EOS the application sends before `vsrc_0` exists stops the attempts, but no EOS can reach the pipeline's sinks:
   nothing is linked yet. Wait for the EOS message with a timeout, or treat a source with no `vsrc_0` as already
   stopped.

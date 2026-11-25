@@ -78,7 +78,7 @@ GstBin's `async-handling` and `message-forward` are not listed.
 | `iframeinterval` | uint | `4294967295` | 0–4294967295 | any state (stored with a GLib warning, applied at the next start) | 0 and 4294967295: no I frames between IDR frames (DeepStream 8.0 behaviour; the docs say 30). Otherwise VA's `i-frames` = ⌈idrinterval / N⌉ − 1, which VA spaces evenly: the same frames as 8.0 when N divides idrinterval (ours) |
 | `force-idr` | boolean | `false` | | any state | `true` makes the next frame into the VA encoder's queue an IDR frame with parameter sets; reads back `false`. See the Forced key frames rows under [Stream](#stream) |
 | `force-intra` | boolean | `false` | | any state | as `force-idr`: the frame is an IDR frame too (ours: VA can't force a non-IDR intra frame) |
-| `num-B-Frames` | uint | `0` | 0–2 | any state (stored with a GLib warning, applied at the next start) | VA's `b-frames`. `rdsh264enc` with a Baseline profile (from the property or from downstream caps): a GLib warning and no B frames (ours: DeepStream 8.0 hangs, and VA alone writes B slices into the Baseline stream); when downstream allows Baseline and another profile and the property's isn't allowed, B frames pick the other (ours). `rdsh265enc`: VA on VCN 3 writes no B frames whatever the value |
+| `num-B-Frames` | uint | `0` | 0–2 | any state (stored with a GLib warning, applied at the next start) | VA's `b-frames`. `rdsh264enc` with a Baseline profile (from the property or from downstream caps): a GLib warning and no B frames (ours: DeepStream 8.0 hangs, and VA alone writes B slices into the Baseline stream); when downstream allows Baseline and another profile and the property's isn't allowed, B frames pick the other (ours). `rdsh265enc`: VA on VCN 3 writes no B frames whatever the value. See [B frames VA drops](#b-frames-va-drops) |
 | `num-Ref-Frames` | uint | `0` | 0–8 | any state (stored with a GLib warning, applied at the next start) | VA's `ref-frames` when above 0; 0 keeps VA's default, 3, the number DeepStream 8.0 uses |
 | `insert-aud` | boolean | `false` | | any state (stored with a GLib warning, applied at the next start) | VA's `aud`: an access unit delimiter before every frame |
 | `min-force-key-unit-interval` | uint64 | `0` | the uint64 range | any state (stored with a GLib warning, applied at the next start) | nanoseconds: VA's, the shortest time between two forced key frames |
@@ -142,7 +142,9 @@ more than twice the frame rate of one thread writing into VA's mapped surfaces).
 holds up to 3 converted NV12 frames in the queue (5 in the pool); the queue adds nothing to the minimum latency and
 makes the maximum unbounded, as any queue without a time limit does. After a resolution change the converter writes
 into VA's own surfaces instead, which is slower (see [Known issues](#known-issues-and-limits)), and into plain memory
-again back at the first size.
+again back at the first size. NV12 system memory at the output size passes through the converter untouched (no
+conversion, no copy of the bin's own) at the run's first size only: at any other size the converter is kept out of
+passthrough and writes VA's surfaces, since upstream's plain buffers would go into VA's copy pool of the first size.
 
 ### Stream
 
@@ -153,12 +155,12 @@ again back at the first size.
 | A downstream level below VA's, or a list of levels | ours | not-negotiated, with a GLib warning naming both levels: the stream would claim a level its size, frame rate or bitrate exceeds |
 | Filler | matches nvv4l2h26xenc (DeepStream 8.0) | filler NAL units (H.264 type 12, H.265 type 38) are removed from the output, so CBR's bitrate is a ceiling and easy content comes out smaller (8.0's output has none). VA adds them once its rate-control buffer has filled, a few seconds into a CBR stream |
 | Timestamps without B frames | matches nvv4l2h26xenc (DeepStream 8.0) | VA moves PTS, DTS and the segment forward so that the first PTS is at least 1000 hours (by 1000 hours minus the first PTS, measured again after a flush); the bin removes that shift: output PTS = DTS = the input PTS, durations and the segment are the input's |
-| Timestamps with B frames | ours | VA's timestamps and segment stay as they are (running time is the input's, PTS reordered, DTS increasing and below PTS), since removing the shift would put the first DTS before 0. DeepStream 8.0 writes DTS = PTS and doesn't reorder PTS. Which case applies is decided from `num-B-Frames`: see [Known issues](#known-issues-and-limits) |
+| Timestamps with B frames | ours | VA's timestamps and segment stay as they are (running time is the input's, PTS reordered, DTS increasing and below PTS), since removing the shift would put the first DTS before 0. DeepStream 8.0 writes DTS = PTS and doesn't reorder PTS. Which case applies follows the B frames VA encodes, not `num-B-Frames`: see [B frames VA drops](#b-frames-va-drops) |
 | DELTA_UNIT | matches nvv4l2h26xenc (DeepStream 8.0) | cleared on intra frames (IDR and I) and set on the others (VA alone clears it on IDR frames only). The first buffer is DISCONT |
 | Parameter sets | ours | every IDR frame has them, so a reader can start at any IDR frame. DeepStream 8.0 writes them once at the start, and before later IDR frames only with `insert-sps-pps` |
 | Batches | ours | a buffer whose `RdsBatchMeta` has more than one frame is an element error (see [Errors](#errors)). DeepStream 8.0 encodes the first frame of the batch only, silently. Put a tiler or a demuxer first |
 | Frame-rate change | ours | the output caps carry the input caps' framerate, from the first frame at a new rate (VA restarts its sequence on a frame-rate change but keeps the old framerate in its caps, and sends none when nothing else changed). The VUI timing follows: that frame is an IDR frame whose SPS has the new rate (DeepStream 8.0 keeps the old rate in the VUI and writes no new SPS) |
-| Forced key frames: which frame | ours | `force-idr` and `force-intra` force the next frame out of the inner converter into the queue, so frames already queued are not the ones forced (DeepStream 8.0 forces the frame after the one being processed). The setter never waits for the stream: the request waits for that frame, then goes to the VA encoder as an upstream force-key-unit event. `min-force-key-unit-interval` applies |
+| Forced key frames: which frame | ours | `force-idr` and `force-intra` force the next frame out of the inner converter into the queue, so frames already queued are not the ones forced (DeepStream 8.0 forces the frame after the one being processed). The setter never waits for the stream: the request waits for that frame, then goes to the VA encoder as an upstream force-key-unit event. `min-force-key-unit-interval` applies. A request still waiting at a flush (a flushing seek) is for the first frame after it, as the next frame: that frame is the forced one (with its force-key-unit event), and the request is used up there, never kept for a later frame |
 | Forced key frames: the frame | ours | an IDR frame with parameter sets, for `force-intra` too, and a force-key-unit event goes downstream before it. 8.0's forced IDR frame has none unless `insert-sps-pps` |
 | Forced key frames: states | matches nvv4l2h26xenc (DeepStream 8.0) | they work in PLAYING and PAUSED (8.0's flags say NULL or READY only) and read back `false` (ours: 8.0's read back `true`). In NULL or READY they do nothing, as the first frame is an IDR frame anyway |
 | Force-key-unit events: from outside | ours | from either direction (an upstream one from downstream, a downstream one from upstream) they reach the VA encoder, which makes the next frame (or the frame at the event's running time) an IDR frame with parameter sets, whatever `all-headers` says. DeepStream 8.0 ignores them |
@@ -169,7 +171,16 @@ again back at the first size.
 | Sizes | ours | what the VA encoder takes on system memory, read from its sink template: `rdsh264enc` 128 to 4096 on each side (DeepStream 8.0: width 145 and up, up to 4096×4096); `rdsh265enc` width 130 to 8192, height 128 to 4352 (DeepStream 8.0: width 129 and up, up to 8192×8192). The sink pad's caps queries answer only that range (its template stays the converter's), and input caps outside are not-negotiated, at the start or mid-stream, with a GLib warning naming the range, once per run (VA posts nothing, and without the check the inner converter would scale the frames into the range) |
 | Odd sizes | matches nvv4l2h26xenc (DeepStream 8.0) | coded as the next even size, 1281×721 as 1282×722, the SPS cropping the coded picture to it (4:2:0 crops in 2-pixel units); the output caps carry the input size |
 | H.265 conformance window | ours | the SPS before every IDR frame gets the window that crops the coded picture to the input size (rounded up to even), so the stream decodes at the input size. VA on Mesa 25.2.8 pads the width to a multiple of 64 but computes the window from a multiple of 16, so 720x480 would decode 768 wide and 1366x768 1398 wide; DeepStream 8.0's streams decode at the input size. After a resolution change, from the new size |
-| System-memory input | ours | `memory:RDS` and system memory both work; DeepStream 8.0 takes NVMM only |
+| System-memory input | ours | `memory:RDS` and system memory both work, resolution changes included; DeepStream 8.0 takes NVMM only |
+
+<a id="b-frames-va-drops"></a>**B frames VA drops.** The VA encoder silently encodes fewer B frames than `num-B-Frames`
+asks for, or none: none for H.264 with `num-Ref-Frames=1` (0 keeps VA's 3), at most `idrinterval` - 2 for an
+`idrinterval` from 2 to 8, and none on drivers without L1 references (`rdsh265enc` on VCN 3). With `idrinterval=1`
+every frame is an IDR frame. The bins read the B frames VA settled on when it configured (its own
+`b-frames`, and `key-int-max` 1 as none) for each output segment, so a stream VA encodes without B frames gets the
+input's timestamps (PTS = DTS = the input PTS) and segment, as with `num-B-Frames=0`, and one with B frames keeps
+VA's. Seen on the gfx1036 iGPU, Mesa 25.2.8: H.264 `num-Ref-Frames=1`, `idrinterval=1` and `idrinterval=2` gave no
+B frames with `num-B-Frames=2` and `idrinterval=3` did; H.265 gave none.
 
 ### Errors
 
@@ -233,21 +244,13 @@ The differences, most of them DeepStream 8.0 bugs the bins don't reproduce (deta
   them with a suppression file of their own (`tests/lsan-va-reconfig.supp.in`): the leak can only be suppressed by
   GStreamer's caps functions, which would hide the bins' own caps leaks in the other subtests.
 - **GStreamer 1.28's `vah26xenc` builds its copy pool for system-memory input once per start**, so after a
-  resolution change it would copy at the old size (a `gst_video_frame_copy` critical on a shrink, a partial frame on a
-  grow). The bins let their converter write plain memory only at a run's first size and VA's own surfaces after a
-  resize, which is slower.
+  resolution change it would copy at the old size (a `gst_video_frame_copy` critical on a shrink, a failed encode or a
+  partial frame on a grow). The bins give VA plain memory only at a run's first size: their converter writes VA's own
+  surfaces after a resize, which is slower, and NV12 system-memory input, which the converter otherwise passes
+  through, is converted into them too.
 - **Setting `bitrate` from a notify handler deadlocks:** a `notify` or `deep-notify` handler of the bin or its VA
   encoder that sets `bitrate`, and runs during a start or a bitrate change, deadlocks, as the lock that orders the two
   is not recursive.
-- **The timestamp shift is decided from the B frames the bin asks VA for** (`num-B-Frames`, 0 with a Baseline
-  profile), not the ones VA uses. When VA drops them, the output keeps VA's shift though it has no B frames: PTS and
-  DTS are about 1000 hours ahead of the input's. The segment is shifted to match, so synchronization and running
-  time are right, and `copy-meta` still finds each frame's metas (it matches on the output PTS minus VA's shift,
-  which the bin measures either way); code that compares raw PTS, or a muxer that writes raw PTS, sees the offset.
-  VA drops them for H.264 with `num-Ref-Frames=1` (0 keeps VA's 3), with `idrinterval` 1 or 2, and on drivers
-  without L1 references, likely why `rdsh265enc` on VCN 3 writes none. Seen on the gfx1036 iGPU, Mesa 25.2.8:
-  `num-Ref-Frames=1`, `idrinterval=1` and `idrinterval=2` gave no reordered frames with `num-B-Frames=2`, and
-  `idrinterval=3` did. With `num-B-Frames=0` there is no shift, so don't ask for B frames where VA won't make them.
 - **H.265 widths that are not a multiple of 64:** `vah265enc` on Mesa 25.2.8 (radeonsi, as in `redstream:dev`)
   signals them too wide (720×480 decodes 768 wide). `rdsh265enc` rewrites the SPS conformance window (see
   [Stream](#stream)), so its output decodes at the right size; bare `vah265enc` is affected.

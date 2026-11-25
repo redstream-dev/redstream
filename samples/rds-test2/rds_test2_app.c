@@ -26,7 +26,9 @@
  * Ctrl-C (SIGINT) stops with an EOS: the sources end their streams, and the muxer ends each source that never had a
  * stream (no vsrc_0 yet: such a source never sends an EOS, so the app treats it as already stopped). Should the EOS
  * still not come within 10 s, the app stops anyway and says so; a second Ctrl-C stops at once, also while the
- * pipeline is going to NULL.
+ * pipeline is going to NULL. Exit status: 0 after a clean end (the end of the streams, or the EOS after one Ctrl-C),
+ * 1 after an error, 130 (128 + SIGINT, as a shell reports a process interrupted by Ctrl-C) after a second Ctrl-C
+ * that cut the stop short, the EOS not yet at the sinks.
  *
  * SPDX-License-Identifier: MIT */
 #include <glib-unix.h>
@@ -288,6 +290,8 @@ typedef struct
   GPtrArray *mux_pads;          /* the muxer's sink pad of each source */
   gint stopping;                /* atomic: Ctrl-C came */
   guint eos_timeout;
+  gboolean eos;                 /* the EOS reached the sinks */
+  gboolean aborted;             /* a second Ctrl-C stopped the run */
 } BusState;
 
 static void
@@ -327,6 +331,7 @@ on_sigint (gpointer user_data)
   BusState *state = user_data;
 
   if (!g_atomic_int_compare_and_exchange (&state->stopping, FALSE, TRUE)) {
+    state->aborted = TRUE;
     g_main_loop_quit (state->loop);
     return G_SOURCE_CONTINUE;
   }
@@ -350,6 +355,7 @@ on_bus_message (GstBus * bus G_GNUC_UNUSED, GstMessage * msg, gpointer user_data
   switch (GST_MESSAGE_TYPE (msg)) {
     case GST_MESSAGE_EOS:
       g_print ("End of stream\n");
+      state->eos = TRUE;
       g_main_loop_quit (state->loop);
       break;
     case GST_MESSAGE_ERROR:{
@@ -429,7 +435,7 @@ run_pipeline (gchar ** uris, guint num_sources, const gchar * pgie_config, const
   gst_object_unref (count_pad);
 
   BusState state = { g_main_loop_new (NULL, FALSE), FALSE, pipeline,
-    g_ptr_array_new_with_free_func (gst_object_unref), FALSE, 0
+    g_ptr_array_new_with_free_func (gst_object_unref), FALSE, 0, FALSE, FALSE
   };
   gboolean ok = TRUE;
 
@@ -485,7 +491,9 @@ run_pipeline (gchar ** uris, guint num_sources, const gchar * pgie_config, const
   gst_object_unref (pipeline);
   g_hash_table_unref (counts.labels);
   g_free (counts.is_vehicle);
-  return ok && !state.error ? 0 : 1;
+  if (!ok || state.error)
+    return 1;
+  return state.aborted && !state.eos ? 128 + SIGINT : 0;
 }
 
 int

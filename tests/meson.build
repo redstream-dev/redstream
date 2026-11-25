@@ -549,7 +549,7 @@ test('element_enc_cpu', element_enc_exe, args : ['-p', '/cpu/enc'],
 # lsan-va-reconfig.supp, and element_enc skips them, so a GstCaps leak of ours in the others is still caught. A new
 # subtest that changes the frame rate, the size or the bitrate while playing goes in this list.
 element_enc_reconfig = []
-foreach t : ['live-bitrate', 'framerate-change', 'resize', 'resize-back', 'level-renegotiation']
+foreach t : ['live-bitrate', 'framerate-change', 'resize', 'resize-back', 'resize-plain', 'level-renegotiation']
   element_enc_reconfig += ['/gpu/enc/@0@-h264'.format(t), '/gpu/enc/@0@-h265'.format(t)]
 endforeach
 element_enc_args = ['-p', '/gpu/enc']
@@ -713,8 +713,9 @@ test('rds_test3_analytics',
   suite : ['gpu', 'yolo'], env : test_env, is_parallel : false, timeout : 900, depends : rds_plugins)
 
 # rds-test3 --output end to end on the street clip: H.264 into an .mp4 and H.265 into an .mkv, then an .mp4 stopped by
-# SIGINT; each file's container, codec, duration and decoded frame count (gpu; skips as rds_test3_run does, and without
-# the VA encoders). About 2 min; never in parallel with the other YOLO11n tests.
+# SIGINT; each file's container, codec, duration and decoded frame count; then an .mkv stopped by two SIGINTs (exit
+# status 130, the file not finished) (gpu; skips as rds_test3_run does, and without the VA encoders). About 2 min;
+# never in parallel with the other YOLO11n tests.
 test('rds_test3_output',
   find_program('samples/rds_test3_output.sh'),
   args : [rds_test3_exe, meson.project_source_root(), meson.current_build_dir(),
@@ -730,9 +731,9 @@ test('rds_test2_dry_run',
   suite : 'cpu', env : test_env, depends : rds_plugins)
 
 # rds-test2 end to end with its default configs on four copies of the street clip: YOLO11n, NvSORT, YOLO11n-cls on the
-# vehicles, --no-display (gpu; skips without a device, rdsinfer, rdstracker, rdsosd, either model or the clip). The
-# programs are cached next to the models, as the sample does; the first run compiles the classifier's batch-16
-# program. Never in parallel with the other YOLO11n tests.
+# vehicles, --no-display (gpu; skips without a device, rdsinfer, rdstracker, rdsosd, either model or the clip), then
+# one source stopped by two SIGINTs (exit status 130). The programs are cached next to the models, as the sample does;
+# the first run compiles the classifier's batch-16 program. Never in parallel with the other YOLO11n tests.
 test('rds_test2_yolo',
   find_program('samples/rds_test2_run.sh'),
   args : [rds_test2_exe, meson.project_source_root(), meson.current_build_dir(),

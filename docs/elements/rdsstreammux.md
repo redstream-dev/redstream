@@ -40,7 +40,7 @@ add_source (GstElement * pipeline, GstElement * mux, guint id)
   GstCaps *caps;
   gboolean ok;
 
-  if (sink != NULL) {           /* never request an existing sink_N: see "Known issues and limits" */
+  if (sink != NULL) {           /* taken: a request for it would return NULL after a critical from GStreamer */
     gst_object_unref (sink);
     g_free (name);
     return FALSE;
@@ -93,8 +93,9 @@ sources](#adding-and-removing-sources).
 | `src` | src | always | `video/x-raw(memory:RDS)`: batches of `width`×`height` slots, with an `RdsBatchMeta` |
 
 - **`sink_N` is source N:** the frame meta's `source_id` and `pad_index` are N. A request for `sink_%u` (or no name)
-  gets one more than the highest N used so far (GstAggregator's counter), not the lowest free one. The pads are
-  `GstAggregatorPad`s; their own type adds no properties.
+  gets one more than the highest N used so far (GstAggregator's counter), not the lowest free one. A request for a
+  `sink_N` that exists, or for a name other than `sink_` and a decimal number up to 2147483647, returns NULL with a
+  warning in the debug log (`rdsstreammux:2`). The pads are `GstAggregatorPad`s; their own type adds no properties.
 - **Inputs:** `memory:RDS` frames are read in place; system-memory frames are uploaded through a staging surface per
   pad. A `GstVideoCropMeta` on an input is honoured: only that rect is scaled. A batch as input is an element error,
   "Batched input is not supported" (STREAM, NOT_IMPLEMENTED).
@@ -253,12 +254,11 @@ source's first data.
 
 ## Known issues and limits
 
-- **Requesting an existing `sink_N` returns a broken pad.** The mux requests pads through GstAggregator's
-  `request_new_pad`, which ignores the result of `gst_element_add_pad`. For a name already taken, GStreamer logs
-  "already has a pad named sink_N" and "Padname sink_N is not unique … not adding", drops the new pad, and the caller
-  still gets the pointer: using it gives more criticals or a crash. Never request an existing `sink_N`: check
-  `gst_element_get_static_pad (mux, "sink_N")` first, as the snippets here and on the
-  [rdsurisrcbin](rdsurisrcbin.md) page do (seen on GStreamer 1.28).
+- Requesting a `sink_N` that exists returns NULL; the existing pad is left as it was. GStreamer core logs its own
+  critical first ("already has a pad named sink_N"), so check `gst_element_get_static_pad (mux, "sink_N")` before
+  requesting, as the snippets here and on the [rdsurisrcbin](rdsurisrcbin.md) page do. (The mux checks the name
+  itself because GstAggregator's `request_new_pad` ignores the result of `gst_element_add_pad`: in GStreamer 1.28 a
+  request for a taken name returns a pad that has already been freed.)
 - One frame per input buffer; batches as input are refused.
 - Partial batches still hold `batch-size` slots of memory: the pool is sized for full batches.
 - No NTP from RTCP sender reports (`attach-sys-ts` gives the system time); `frame-duration` does nothing.

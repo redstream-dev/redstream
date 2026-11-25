@@ -347,6 +347,7 @@ gst_rds_enc_bin_reset_probes (GstRdsEncBin * self, gboolean copy_meta)
   clear_segments (priv);
   priv->va_shift = 0;
   priv->shift = 0;
+  priv->dts_is_pts = FALSE;
   priv->in_size = (VideoSize) { 0 };
   priv->in_since = GST_CLOCK_TIME_NONE;
   priv->out_size = (VideoSize) { 0 };
@@ -559,11 +560,37 @@ va_sink_event_probe (G_GNUC_UNUSED GstPad * pad, GstPadProbeInfo * info, gpointe
   return GST_PAD_PROBE_OK;
 }
 
+/* The B frames the VA encoder of @va_src (its src pad) encodes: its b-frames, which it lowers to that when it
+ * configures, except with an IDR period (key-int-max, also updated then) of 1: GStreamer 1.28's GOP code leaves
+ * b-frames as set there (its "IDR period - 2" bound wraps), but every frame is an IDR. An encoder without these
+ * properties: @fallback. Takes VA's object lock: never call it with probe_lock held. */
+static guint
+va_b_frames (GstPad * va_src, guint fallback)
+{
+  GstElement *encoder = gst_pad_get_parent_element (va_src);
+  GObjectClass *klass;
+  guint b = fallback, idr_period = 0;
+
+  if (encoder == NULL)
+    return fallback;
+  klass = G_OBJECT_GET_CLASS (encoder);
+  if (g_object_class_find_property (klass, "b-frames") != NULL)
+    g_object_get (encoder, "b-frames", &b, NULL);
+  if (g_object_class_find_property (klass, "key-int-max") != NULL)
+    g_object_get (encoder, "key-int-max", &idr_period, NULL);
+  gst_object_unref (encoder);
+  return idr_period == 1 ? 0 : b;
+}
+
 /* The VA encoder's output events.
  * - SEGMENT: VA shifts its timestamps and segment so that the first PTS is at least 1000 h (by 1000 h minus the
  *   first PTS after a start or a flush); the shift is measured against the input segment this one comes from.
- *   Without B frames (b-frames as applied for this run is 0) it is removed from the segment and, in the buffer
- *   probe, from every PTS and DTS, so the output has the input's timestamps and segment (DeepStream 8.0 behaviour).
+ *   Without B frames it is removed from the segment and, in the buffer probe, from every PTS and DTS, so the output
+ *   has the input's timestamps and segment (DeepStream 8.0 behaviour). Whether there are B frames is VA's own
+ *   b-frames, read here (va_b_frames): VA lowers it to what it encodes when it builds its GOP, before it sends its
+ *   caps and this segment, so B frames it drops (H.264 with one reference or an IDR period of 2 or less, a driver
+ *   without L1 references) don't keep its shift. Without B frames DTS is also set to PTS, as decode order is
+ *   presentation order (VA's DTS lag behind PTS with an IDR period of 1 and b-frames set).
  *   With B frames VA's segment and timestamps stay: removing the shift would put the first DTS before 0 (ours:
  *   DeepStream 8.0 writes DTS = PTS there). A segment with the seqnum of the previous one is that one sent again
  *   (sticky events re-sent): it takes no input segment from the queue.
@@ -577,7 +604,7 @@ va_sink_event_probe (G_GNUC_UNUSED GstPad * pad, GstPadProbeInfo * info, gpointe
  *   own (shifted) segment, so they are the input's already.
  * - EOS: every frame is out; the copy-meta records go. */
 static GstPadProbeReturn
-va_src_event_probe (G_GNUC_UNUSED GstPad * pad, GstPadProbeInfo * info, gpointer user_data)
+va_src_event_probe (GstPad * pad, GstPadProbeInfo * info, gpointer user_data)
 {
   GstRdsEncBin *self = user_data;
   GstRdsEncBinPrivate *priv = PRIV (self);
@@ -601,6 +628,7 @@ va_src_event_probe (G_GNUC_UNUSED GstPad * pad, GstPadProbeInfo * info, gpointer
       GST_OBJECT_LOCK (self);
       b_frames = priv->b_frames_set;
       GST_OBJECT_UNLOCK (self);
+      b_frames = va_b_frames (pad, b_frames);
       seqnum = gst_event_get_seqnum (ev);
       g_mutex_lock (&priv->probe_lock);
       if (seqnum != GST_SEQNUM_INVALID && seqnum == priv->out_seqnum) {
@@ -617,6 +645,7 @@ va_src_event_probe (G_GNUC_UNUSED GstPad * pad, GstPadProbeInfo * info, gpointer
         in = priv->last_in_segment;
         priv->va_shift = in.format == GST_FORMAT_TIME ? rds_enc_segment_shift (&in, seg) : 0;
         priv->shift = b_frames == 0 ? priv->va_shift : 0;
+        priv->dts_is_pts = b_frames == 0;
         priv->out_seqnum = seqnum;
         priv->out_start = seg->start;
         unshift = priv->shift > 0;
@@ -629,8 +658,9 @@ va_src_event_probe (G_GNUC_UNUSED GstPad * pad, GstPadProbeInfo * info, gpointer
         rds_enc_segment_unshift (&fixed, shift);
         out = gst_event_new_segment (&fixed);
       }
-      GST_DEBUG_OBJECT (self, "output segment %" GST_SEGMENT_FORMAT "%s: VA's shift %" GST_TIME_FORMAT ", removed %"
-          GST_TIME_FORMAT, seg, again ? " (again)" : "", GST_TIME_ARGS (va_shift), GST_TIME_ARGS (unshift ? shift : 0));
+      GST_DEBUG_OBJECT (self, "output segment %" GST_SEGMENT_FORMAT "%s: VA's b-frames %u, shift %" GST_TIME_FORMAT
+          ", removed %" GST_TIME_FORMAT, seg, again ? " (again)" : "", b_frames, GST_TIME_ARGS (va_shift),
+          GST_TIME_ARGS (unshift ? shift : 0));
       break;
     case GST_EVENT_CAPS:
       gst_event_parse_caps (ev, &caps);
@@ -743,7 +773,7 @@ set_metas (GstRdsEncBinPrivate * priv, GstBuffer * buf, GstClockTime in_pts)
  *   (DeepStream 8.0 behaviour), in the same pass as the window fix and after it (they change different fields);
  * - DELTA_UNIT cleared on intra pictures (IDR and I) and set on the others (DeepStream 8.0 behaviour: VA marks only
  *   its IDRs);
- * - the timestamp shift removed (va_src_event_probe), duration kept;
+ * - the timestamp shift removed (va_src_event_probe), duration kept; without B frames DTS = PTS;
  * - caps with the new framerate pushed before the first frame of a frame-rate change VA sent no caps for;
  * - with copy-meta, the input's metas (set_metas). Buffer flags stay the encoder's with copy-meta too (ours:
  *   DeepStream 8.0 copies the input's flags, clearing DELTA_UNIT everywhere). */
@@ -755,6 +785,7 @@ va_src_buffer_probe (GstPad * pad, GstPadProbeInfo * info, gpointer user_data)
   RdsEncCodec codec = GST_RDS_ENC_BIN_GET_CLASS (self)->info->codec;
   GstBuffer *buf = GST_PAD_PROBE_INFO_BUFFER (info), *res;
   GstClockTime shift, va_shift;
+  gboolean dts_is_pts;
   GstCaps *new_caps = NULL;
   VideoSize v;
   const gchar *level;
@@ -772,6 +803,7 @@ va_src_buffer_probe (GstPad * pad, GstPadProbeInfo * info, gpointer user_data)
   g_mutex_lock (&priv->probe_lock);
   shift = priv->shift;
   va_shift = priv->va_shift;
+  dts_is_pts = priv->dts_is_pts;
   extra = priv->hevc_extra_bits;
   /* the first frame of new input caps that VA sent no caps event for (a frame-rate change only) */
   if (GST_CLOCK_TIME_IS_VALID (priv->in_since) && priv->out_caps != NULL && GST_BUFFER_PTS_IS_VALID (buf)
@@ -833,6 +865,8 @@ va_src_buffer_probe (GstPad * pad, GstPadProbeInfo * info, gpointer user_data)
     GST_BUFFER_PTS (buf) = rds_enc_ts_unshift (GST_BUFFER_PTS (buf), shift);
     GST_BUFFER_DTS (buf) = rds_enc_ts_unshift (GST_BUFFER_DTS (buf), shift);
   }
+  if (dts_is_pts)
+    GST_BUFFER_DTS (buf) = GST_BUFFER_PTS (buf);
   GST_PAD_PROBE_INFO_DATA (info) = buf;
   return GST_PAD_PROBE_OK;
 }

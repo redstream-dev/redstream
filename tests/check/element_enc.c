@@ -2860,33 +2860,27 @@ input_index (const Run * r, GstClockTime pts)
   return -1;
 }
 
-/* H.264 Main with B frames: VA's timestamps stay (ours: removing the shift would put the first DTS below 0); the
- * output PTS are the input's, reordered, plus the shift VA put on the segment, and DTS increases. */
+/* With B frames: VA's timestamps stay (ours: removing the shift would put the first DTS below 0); the output PTS
+ * are the input's, reordered, plus the shift VA put on the segment, and DTS increases. */
 static void
-test_b_frames_timestamps (void)
+check_b_frames_shifted (const Run * r)
 {
-  const Codec *c = &codecs[0];
-  Run r = { 0 };
-  GstClockTime shift;
+  GstClockTime shift = r->out_seg.start - r->in_seg.start;
   gboolean reordered = FALSE;
   guint64 seen = 0;
 
-  if (!require_va (c))
-    return;
-  run_simple (c, "pattern=ball", "profile=2 num-B-Frames=2", 60, &r);
-  g_assert_cmpuint (r.out->len, ==, 60);
-  shift = r.out_seg.start - r.in_seg.start;
+  g_assert_cmpuint (r->out->len, ==, r->in->len);
   g_assert_cmpuint (shift, ==, 1000 * HOUR);
-  for (guint i = 0; i < r.out->len; i++) {
-    const OutBuf *ob = &g_array_index (r.out, OutBuf, i);
-    gint k = input_index (&r, ob->pts - shift);
+  for (guint i = 0; i < r->out->len; i++) {
+    const OutBuf *ob = &g_array_index (r->out, OutBuf, i);
+    gint k = input_index (r, ob->pts - shift);
 
     g_assert_cmpint (k, >=, 0);
     g_assert_cmpint (k, <, 64);
     g_assert_false (seen & (G_GUINT64_CONSTANT (1) << k));
     seen |= G_GUINT64_CONSTANT (1) << k;
     if (i > 0) {
-      const OutBuf *prev = &g_array_index (r.out, OutBuf, i - 1);
+      const OutBuf *prev = &g_array_index (r->out, OutBuf, i - 1);
 
       g_assert_cmpuint (ob->dts, >, prev->dts);
       reordered |= ob->pts < prev->pts;
@@ -2894,7 +2888,77 @@ test_b_frames_timestamps (void)
     g_assert_cmpuint (ob->dts, <=, ob->pts);
   }
   g_assert_true (reordered);
+}
+
+/* Whether the output has a frame out of PTS order, i.e. B frames. */
+static gboolean
+run_reordered (const Run * r)
+{
+  for (guint i = 1; i < r->out->len; i++) {
+    if (g_array_index (r->out, OutBuf, i).pts < g_array_index (r->out, OutBuf, i - 1).pts)
+      return TRUE;
+  }
+  return FALSE;
+}
+
+/* H.264 Main with B frames VA makes: the default GOP, and the shortest IDR period VA keeps B frames in (3, with B
+ * frames lowered to 1 there) with two references. */
+static void
+test_b_frames_timestamps (void)
+{
+  static const gchar *props[] = {
+    "profile=2 num-B-Frames=2",
+    "profile=2 num-B-Frames=2 idrinterval=3 num-Ref-Frames=2",
+  };
+  const Codec *c = &codecs[0];
+
+  if (!require_va (c))
+    return;
+  for (guint i = 0; i < G_N_ELEMENTS (props); i++) {
+    Run r = { 0 };
+
+    run_simple (c, "pattern=ball", props[i], 60, &r);
+    check_b_frames_shifted (&r);
+    run_clear (&r);
+  }
+}
+
+/* B frames asked for where VA makes none: the bin follows the B frames VA configured, not num-B-Frames, so the
+ * output has the input's timestamps and segment, and DTS = PTS, as without B frames. VA drops them for H.264 with
+ * one reference or an IDR period of 2 or less, makes none with an IDR period of 1 (@must_drop), and drops them
+ * without L1 references (H.265 on VCN 3); where VA does make them, the output is checked as with B frames. */
+static void
+check_b_frames_dropped (const Codec * c, const gchar * props, gboolean must_drop)
+{
+  Run r = { 0 };
+
+  run_simple (c, "pattern=ball", props, 30, &r);
+  if (run_reordered (&r)) {
+    g_assert_false (must_drop);
+    g_test_message ("%s: VA makes B frames with %s", c->element, props);
+    check_b_frames_shifted (&r);
+  } else {
+    g_test_message ("%s: no B frames with %s", c->element, props);
+    check_unshifted (&r);
+  }
   run_clear (&r);
+}
+
+static void
+test_b_frames_dropped (gconstpointer data)
+{
+  const Codec *c = data;
+
+  if (!require_va (c))
+    return;
+  if (is_hevc (c)) {
+    check_b_frames_dropped (c, "num-B-Frames=2", FALSE);
+    check_b_frames_dropped (c, "num-B-Frames=2 idrinterval=1", TRUE);
+  } else {
+    check_b_frames_dropped (c, "profile=2 num-B-Frames=2 num-Ref-Frames=1", TRUE);
+    check_b_frames_dropped (c, "profile=2 num-B-Frames=2 idrinterval=2", TRUE);
+    check_b_frames_dropped (c, "profile=2 num-B-Frames=2 idrinterval=1", TRUE);
+  }
 }
 
 /* copy-meta: the input's batch meta reaches the output buffer of the same frame (with B frames too); without it
@@ -3383,6 +3447,61 @@ test_force_idr_paused (gconstpointer data)
   run_clear (&r);
 }
 
+/* The seek position of force_then_seek: frame 30 */
+#define FLUSH_SEEK_TO (GST_SECOND)
+
+/* force-idr in PAUSED (as force_when_prerolled), then a flushing seek before any frame took the request. */
+static void
+force_then_seek (Run * r)
+{
+  GstElement *p = GST_ELEMENT (gst_object_get_parent (GST_OBJECT (r->enc)));
+
+  force_when_prerolled (r);
+  g_assert_true (gst_element_seek_simple (p, GST_FORMAT_TIME, GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_ACCURATE,
+          FLUSH_SEEK_TO));
+  g_assert_cmpint (gst_element_get_state (p, NULL, NULL, RDS_TEST_MEDIA_TIMEOUT), ==, GST_STATE_CHANGE_SUCCESS);
+  gst_object_unref (p);
+}
+
+/* A flush with a force-idr request pending (set in PAUSED, the frames it would have gone to never reached the VA
+ * encoder): the request is for the next frame into the bin, which is now the first one after the flush. That frame
+ * is an IDR frame with parameter sets and the one force-key-unit event out, no later frame is one (the request is
+ * used once, not kept for later), and nothing crashes. */
+static void
+test_force_idr_flush (gconstpointer data)
+{
+  const Codec *c = data;
+  Run r = {.hook = watch_queue,.prerolled = force_then_seek };
+  gint first = -1;
+
+  if (!require_va (c))
+    return;
+  paused_overrun_at = G_MAXUINT;
+  run_simple (c, "pattern=ball", "", FORCE_FRAMES, &r);
+  gst_clear_object (&paused_queue);
+  for (guint i = 0; i < r.out->len; i++) {
+    const OutBuf *ob = &g_array_index (r.out, OutBuf, i);
+
+    if (ob->pts < FLUSH_SEEK_TO)
+      continue;
+    if (first < 0) {
+      first = (gint) i;
+      g_assert_cmpuint (ob->pts, ==, FLUSH_SEEK_TO);
+      g_assert_true (ob->idr);
+      g_assert_true (ob->headers);
+    } else {
+      g_assert_false (ob->idr);
+    }
+  }
+  g_assert_cmpint (first, >=, 0);
+  g_test_message ("%u frames out, %u after the flush", r.out->len, r.out->len - (guint) first);
+  /* videotestsrc counts num-buffers again after the seek */
+  g_assert_cmpuint (r.out->len - (guint) first, >=, FORCE_FRAMES - FLUSH_SEEK_TO / FRAME_DUR);
+  g_assert_cmpuint (r.fku->len, ==, 1);
+  g_assert_cmpuint (g_array_index (r.fku, OutFku, 0).timestamp, ==, FLUSH_SEEK_TO);
+  run_clear (&r);
+}
+
 /* force-intra too gives an IDR frame (ours: VA can't force a non-IDR intra frame). */
 static void
 test_force_intra (gconstpointer data)
@@ -3624,6 +3743,94 @@ check_resize_back (const Codec * c, gint w0, gint h0, gint w1, gint h1)
   g_free (desc);
 }
 
+static GstPadProbeReturn
+collect_stream (G_GNUC_UNUSED GstPad * pad, GstPadProbeInfo * info, gpointer user_data)
+{
+  GByteArray *data = user_data;
+  GstMapInfo map;
+
+  g_assert_true (gst_buffer_map (GST_PAD_PROBE_INFO_BUFFER (info), &map, GST_MAP_READ));
+  g_byte_array_append (data, map.data, (guint) map.size);
+  gst_buffer_unmap (GST_PAD_PROBE_INFO_BUFFER (info), &map);
+  return GST_PAD_PROBE_OK;
+}
+
+/* NV12 system memory at the output size, from buffers upstream allocated itself (appsrc: not from the pool the bin
+ * offers): the inner convert passes it through. A resize from @w0x@h0 to @w1x@h1 after 30 frames and back after 60:
+ * every frame is encoded and decodes, at the new sizes (VA copies such frames into a pool made at its first size:
+ * the bin converts them at other sizes, into VA's own surfaces). */
+static void
+check_resize_plain (const Codec * c, gint w0, gint h0, gint w1, gint h1)
+{
+  const gint sizes[3][2] = { {w0, h0}, {w1, h1}, {w0, h0} };
+  gchar *desc = g_strdup_printf ("appsrc name=src format=time ! %s name=enc ! fakesink name=sink sync=false",
+      c->element);
+  GstElement *p = gst_parse_launch (desc, NULL), *src, *sink;
+  GByteArray *data = g_byte_array_new ();
+  GstPad *pad;
+  GArray *sps;
+  guint n = 0, out;
+  gint w = 0, h = 0;
+
+  g_assert_nonnull (p);
+  g_test_message ("%s: NV12 system memory %dx%d -> %dx%d -> %dx%d", c->element, w0, h0, w1, h1, w0, h0);
+  src = gst_bin_get_by_name (GST_BIN (p), "src");
+  sink = gst_bin_get_by_name (GST_BIN (p), "sink");
+  pad = gst_element_get_static_pad (sink, "sink");
+  gst_pad_add_probe (pad, GST_PAD_PROBE_TYPE_BUFFER, collect_stream, data, NULL);
+  gst_object_unref (pad);
+  g_assert_cmpint (gst_element_set_state (p, GST_STATE_PLAYING), !=, GST_STATE_CHANGE_FAILURE);
+  for (guint k = 0; k < 3; k++) {
+    GstVideoInfo info;
+    GstCaps *caps = gst_caps_new_simple ("video/x-raw", "format", G_TYPE_STRING, "NV12", "width", G_TYPE_INT,
+        sizes[k][0], "height", G_TYPE_INT, sizes[k][1], "framerate", GST_TYPE_FRACTION, 30, 1, NULL);
+
+    g_object_set (src, "caps", caps, NULL);
+    g_assert_true (gst_video_info_from_caps (&info, caps));
+    gst_caps_unref (caps);
+    for (guint i = 0; i < 30; i++, n++) {
+      GstBuffer *b = gst_buffer_new_allocate (NULL, GST_VIDEO_INFO_SIZE (&info), NULL);
+
+      gst_buffer_memset (b, 0, (guint8) (16 + (n * 5) % 200), GST_VIDEO_INFO_SIZE (&info));
+      GST_BUFFER_PTS (b) = gst_util_uint64_scale (n, GST_SECOND, 30);
+      GST_BUFFER_DURATION (b) = gst_util_uint64_scale (1, GST_SECOND, 30);
+      g_assert_cmpint (gst_app_src_push_buffer (GST_APP_SRC (src), b), ==, GST_FLOW_OK);
+    }
+  }
+  g_assert_cmpint (gst_app_src_end_of_stream (GST_APP_SRC (src)), ==, GST_FLOW_OK);
+  run_to_eos (p);
+
+  sps = sps_list (data, is_hevc (c));
+  /* one SPS per IDR frame: at least the start and the two size changes, the last at the first size again */
+  g_assert_cmpuint (sps->len, >=, 3);
+  g_assert_cmpuint (g_array_index (sps, RdsTestSps, sps->len - 1).width, ==, (guint) w0);
+  g_array_unref (sps);
+  out = decode_stream (c, data, &w, &h);
+  g_test_message ("%u frames decoded, the last %dx%d", out, w, h);
+  g_assert_cmpuint (out, ==, n);
+  g_assert_cmpint (w, ==, w0);
+  g_assert_cmpint (h, ==, h0);
+
+  g_byte_array_unref (data);
+  gst_object_unref (sink);
+  gst_object_unref (src);
+  gst_object_unref (p);
+  g_free (desc);
+}
+
+/* Both ways: a shrink first (VA's copy would hit a gst_video_frame_copy critical) and a grow first (VA's encode would
+ * fail on a surface of the old size). */
+static void
+test_resize_plain (gconstpointer data)
+{
+  const Codec *c = data;
+
+  if (!require_va (c))
+    return;
+  check_resize_plain (c, 1280, 720, 640, 360);
+  check_resize_plain (c, 640, 360, 1280, 720);
+}
+
 /* There and back: VA's plain-memory copy is made for the first size, so the bin goes back to plain memory there. */
 static void
 test_resize_back (gconstpointer data)
@@ -3842,7 +4049,8 @@ restart_play (GstElement * p)
 }
 
 /* One bin, two runs: PLAYING to EOS, READY, PLAYING again with num-B-Frames back to 0 and the input at another size.
- * The first run, with B frames, keeps VA's timestamp shift; the second has the input's timestamps again, the VA
+ * The first run, with B frames (H.264 High; H.265 on VCN 3 gets none from VA), keeps VA's timestamp shift when VA
+ * makes B frames and has the input's timestamps when it doesn't; the second has the input's timestamps again, the VA
  * encoder gets plain memory again from its first frame (VA makes its copy pool once per start, at the run's first
  * size), nothing warns, and the stream decodes to every frame at the new size. */
 static void
@@ -3856,6 +4064,7 @@ test_restart (gconstpointer data)
   RestartRun runs[2], *cur = &runs[0];
   GstCaps *caps;
   gint w = 0, h = 0;
+  gboolean reordered;
 
   if (!require_va (c))
     return;
@@ -3895,7 +4104,16 @@ test_restart (gconstpointer data)
         runs[i].pts->len, GST_TIME_ARGS (runs[i].pts->len > 0 ? g_array_index (runs[i].pts, GstClockTime, 0) : 0),
         runs[i].va_plain, runs[i].va_frames);
   g_assert_cmpuint (runs[0].pts->len, ==, frames);
-  g_assert_cmpuint (g_array_index (runs[0].pts, GstClockTime, 0), >=, HOUR);
+  reordered = FALSE;
+  for (guint i = 1; i < frames; i++)
+    reordered |= g_array_index (runs[0].pts, GstClockTime, i) < g_array_index (runs[0].pts, GstClockTime, i - 1);
+  g_test_message ("run 0: %s", reordered ? "B frames" : "no B frames");
+  if (reordered)
+    g_assert_cmpuint (g_array_index (runs[0].pts, GstClockTime, 0), >=, HOUR);
+  else
+    g_assert_cmpuint (g_array_index (runs[0].pts, GstClockTime, 0), ==, 0);
+  if (!is_hevc (c))
+    g_assert_true (reordered);
   g_assert_cmpuint (runs[1].pts->len, ==, frames);
   for (guint i = 0; i < frames; i++) {
     g_assert_cmpuint (g_array_index (runs[1].pts, GstClockTime, i), ==, gst_util_uint64_scale (i, GST_SECOND, 30));
@@ -3973,6 +4191,8 @@ main (int argc, char **argv)
   g_test_add_data_func ("/gpu/enc/timestamps-seek-h264", &codecs[0], test_timestamps_seek);
   g_test_add_data_func ("/gpu/enc/timestamps-seek-h265", &codecs[1], test_timestamps_seek);
   g_test_add_func ("/gpu/enc/b-frames-timestamps-h264", test_b_frames_timestamps);
+  g_test_add_data_func ("/gpu/enc/b-frames-dropped-h264", &codecs[0], test_b_frames_dropped);
+  g_test_add_data_func ("/gpu/enc/b-frames-dropped-h265", &codecs[1], test_b_frames_dropped);
   g_test_add_data_func ("/gpu/enc/copy-meta-h264", &codecs[0], test_copy_meta);
   g_test_add_data_func ("/gpu/enc/copy-meta-h265", &codecs[1], test_copy_meta);
   g_test_add_data_func ("/gpu/enc/inputs-h264", &codecs[0], test_inputs);
@@ -3990,6 +4210,8 @@ main (int argc, char **argv)
   g_test_add_data_func ("/gpu/enc/force-idr-h265", &codecs[1], test_force_idr);
   g_test_add_data_func ("/gpu/enc/force-idr-paused-h264", &codecs[0], test_force_idr_paused);
   g_test_add_data_func ("/gpu/enc/force-idr-paused-h265", &codecs[1], test_force_idr_paused);
+  g_test_add_data_func ("/gpu/enc/force-idr-flush-h264", &codecs[0], test_force_idr_flush);
+  g_test_add_data_func ("/gpu/enc/force-idr-flush-h265", &codecs[1], test_force_idr_flush);
   g_test_add_data_func ("/gpu/enc/force-intra-h264", &codecs[0], test_force_intra);
   g_test_add_data_func ("/gpu/enc/force-intra-h265", &codecs[1], test_force_intra);
   g_test_add_data_func ("/gpu/enc/force-key-unit-h264", &codecs[0], test_force_key_unit);
@@ -3998,6 +4220,8 @@ main (int argc, char **argv)
   g_test_add_data_func ("/gpu/enc/resize-h265", &codecs[1], test_resize);
   g_test_add_data_func ("/gpu/enc/resize-back-h264", &codecs[0], test_resize_back);
   g_test_add_data_func ("/gpu/enc/resize-back-h265", &codecs[1], test_resize_back);
+  g_test_add_data_func ("/gpu/enc/resize-plain-h264", &codecs[0], test_resize_plain);
+  g_test_add_data_func ("/gpu/enc/resize-plain-h265", &codecs[1], test_resize_plain);
   g_test_add_data_func ("/gpu/enc/level-renegotiation-h264", &codecs[0], test_level_renegotiation);
   g_test_add_data_func ("/gpu/enc/level-renegotiation-h265", &codecs[1], test_level_renegotiation);
   g_test_add_data_func ("/gpu/enc/restart-h264", &codecs[0], test_restart);

@@ -658,8 +658,55 @@ check_range_cell (Ctx * ctx, guint line, const gchar * what, GParamSpec * pspec,
   g_free (want_hi);
 }
 
-/* The rows against the properties: each needed one has a row, each row names a property, and type and default
- * match. Returns the number of properties checked. */
+/* The flags a Changeable cell is checked against, as gst-inspect shows them. */
+static const gchar *
+flags_name (GParamSpec * pspec)
+{
+  if (!(pspec->flags & G_PARAM_WRITABLE))
+    return "read-only (no G_PARAM_WRITABLE)";
+  if (pspec->flags & GST_PARAM_MUTABLE_PLAYING)
+    return "GST_PARAM_MUTABLE_PLAYING";
+  if (pspec->flags & GST_PARAM_MUTABLE_READY)
+    return "GST_PARAM_MUTABLE_READY";
+  return "writable, no GST_PARAM_MUTABLE_READY or _PLAYING flag";
+}
+
+/* The Changeable cell against the param spec's flags (the vocabulary of docs/elements/README.md, "How to read these
+ * pages"). The check catches the dangerous direction: a row that promises a refusal the flags don't back, or flags
+ * that tell applications a live change works where the page forbids it.
+ * - "NULL, READY..." needs GST_PARAM_MUTABLE_READY without GST_PARAM_MUTABLE_PLAYING (that the element refuses a later
+ *   change is up to its tests);
+ * - "any state..." needs G_PARAM_WRITABLE; GST_PARAM_MUTABLE_READY is allowed there, as some elements keep
+ *   DeepStream 8.0's flags while taking the value in any state (the page says when it applies);
+ * - "read-only" needs a param spec without G_PARAM_WRITABLE.
+ * Any other cell fails: the column uses these words only. */
+static void
+check_changeable_cell (Ctx * ctx, guint line, const gchar * what, GParamSpec * pspec, const gchar * changeable)
+{
+  gboolean writable = (pspec->flags & G_PARAM_WRITABLE) != 0;
+  const gchar *want = NULL;
+
+  if (g_str_has_prefix (changeable, "NULL, READY")) {
+    if (!writable || !(pspec->flags & GST_PARAM_MUTABLE_READY) || (pspec->flags & GST_PARAM_MUTABLE_PLAYING))
+      want = "GST_PARAM_MUTABLE_READY without GST_PARAM_MUTABLE_PLAYING";
+  } else if (g_str_has_prefix (changeable, "any state")) {
+    if (!writable)
+      want = "G_PARAM_WRITABLE";
+  } else if (strcmp (changeable, "read-only") == 0) {
+    if (writable)
+      want = "no G_PARAM_WRITABLE";
+  } else {
+    fail_at (ctx, line, "%s `%s` has the Changeable cell \"%s\": use \"any state...\", \"NULL, READY...\" or "
+        "\"read-only\" (docs/elements/README.md, How to read these pages)", what, pspec->name, changeable);
+    return;
+  }
+  if (want != NULL)
+    fail_at (ctx, line, "%s `%s` is \"%s\" on the page but flagged %s; the cell needs %s", what, pspec->name,
+        changeable, flags_name (pspec), want);
+}
+
+/* The rows against the properties: each needed one has a row, each row names a property, and type, default, range
+ * and Changeable cell match. Returns the number of properties checked. */
 static guint
 check_props (Ctx * ctx, const gchar * what, GPtrArray * pspecs, GArray * rows, SkipFunc skip)
 {
@@ -681,6 +728,7 @@ check_props (Ctx * ctx, const gchar * what, GPtrArray * pspecs, GArray * rows, S
           pspec->name, cell (cells, 1), cell (cells, 2), pspec->name, type, def);
     } else if (cells != NULL) {
       check_range_cell (ctx, line, what, pspec, cell (cells, 3));
+      check_changeable_cell (ctx, line, what, pspec, cell (cells, 4));
     }
     if (cells != NULL || !skip (pspec))
       n_checked++;

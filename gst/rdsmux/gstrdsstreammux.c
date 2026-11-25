@@ -196,6 +196,8 @@ struct _GstRdsStreamMux
                                  * never waiting for the source thread (it pushes directly only when !in_flight).
                                  * A downstream element whose serialized-event handler waits on the releasing
                                  * thread could still deadlock against a direct pad-deleted push. */
+  GRecMutex request_lock;       /* makes a request's name check and its add one step. Recursive: a pad-added
+                                 * handler may request another pad */
 
   /* wakes aggregate () waiting with every source ended under drop-pipeline-eos (wait_lock) */
   GMutex wait_lock;
@@ -422,16 +424,46 @@ gst_rds_stream_mux_create_new_pad (GstAggregator * agg, GstPadTemplate * templ, 
   return pad;
 }
 
+/* GstAggregator's request_new_pad ignores gst_element_add_pad's result: for a name already taken the new pad is
+ * dropped (freed) and still returned. So a taken name is refused here, before chaining up, as is a name the template
+ * can't give (GstAggregator would read "sink_" as sink_0). NULL and "sink_%u" take GstAggregator's next number. */
 static GstPad *
 gst_rds_stream_mux_request_new_pad (GstElement * element, GstPadTemplate * templ, const gchar * name,
     const GstCaps * caps)
 {
-  GstPad *pad = GST_ELEMENT_CLASS (gst_rds_stream_mux_parent_class)->request_new_pad (element, templ, name, caps);
+  GstRdsStreamMux *self = GST_RDS_STREAM_MUX (element);
+  GstPad *pad = NULL;
+
+  g_rec_mutex_lock (&self->request_lock);
+  if (name != NULL && g_strcmp0 (name, "sink_%u") != 0) {
+    guint64 v;
+    gchar *canonical;
+    GstPad *existing;
+
+    /* GstAggregator keeps pad numbers in a gint */
+    if (!g_str_has_prefix (name, "sink_")
+        || !g_ascii_string_to_unsigned (name + strlen ("sink_"), 10, 0, G_MAXINT, &v, NULL)) {
+      g_rec_mutex_unlock (&self->request_lock);
+      GST_WARNING_OBJECT (self, "bad pad name %s", name);
+      return NULL;
+    }
+    canonical = g_strdup_printf ("sink_%u", (guint) v);
+    existing = gst_element_get_static_pad (element, canonical);
+    g_free (canonical);
+    if (existing != NULL) {
+      g_rec_mutex_unlock (&self->request_lock);
+      GST_WARNING_OBJECT (self, "pad %s already exists", GST_PAD_NAME (existing));
+      gst_object_unref (existing);
+      return NULL;
+    }
+  }
+  pad = GST_ELEMENT_CLASS (gst_rds_stream_mux_parent_class)->request_new_pad (element, templ, name, caps);
+  g_rec_mutex_unlock (&self->request_lock);
 
   /* with drop-pipeline-eos, a mux whose sources all ended waits for a new one. Its pad-added goes downstream
    * before its first event or frame, from the source thread (as DeepStream documents: on a new source's data). */
   if (pad != NULL)
-    wake_idle (GST_RDS_STREAM_MUX (element));
+    wake_idle (self);
   return pad;
 }
 
@@ -1812,6 +1844,7 @@ gst_rds_stream_mux_finalize (GObject * object)
   g_queue_clear_full (&self->deferred, (GDestroyNotify) gst_event_unref);
   g_mutex_clear (&self->events_lock);
   g_rec_mutex_clear (&self->push_lock);
+  g_rec_mutex_clear (&self->request_lock);
   g_cond_clear (&self->wait_cond);
   g_mutex_clear (&self->wait_lock);
   G_OBJECT_CLASS (gst_rds_stream_mux_parent_class)->finalize (object);
@@ -1990,6 +2023,7 @@ gst_rds_stream_mux_init (GstRdsStreamMux * self)
   g_queue_init (&self->pending);
   g_queue_init (&self->deferred);
   g_rec_mutex_init (&self->push_lock);
+  g_rec_mutex_init (&self->request_lock);
   g_mutex_init (&self->wait_lock);
   g_cond_init (&self->wait_cond);
   self->batch_start = GST_CLOCK_TIME_NONE;

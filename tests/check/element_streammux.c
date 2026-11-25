@@ -455,6 +455,130 @@ test_properties (void)
   gst_object_unref (e);
 }
 
+typedef struct
+{
+  gint not_unique;              /* gst_element_add_pad: "Padname ... is not unique", the pad just dropped */
+  gint not_object;              /* "G_IS_OBJECT" failed: something used the dropped (freed) pad */
+} PadCriticals;
+
+/* Counts these criticals instead of aborting the test, so a mux that lets a duplicate request reach
+ * gst_element_add_pad shows what the caller does with the pad it got back (ASan then reports the read). */
+static gboolean
+count_pad_criticals (G_GNUC_UNUSED const gchar * domain, GLogLevelFlags level, const gchar * message,
+    gpointer user_data)
+{
+  PadCriticals *c = user_data;
+
+  if (!(level & G_LOG_LEVEL_CRITICAL))
+    return TRUE;
+  if (strstr (message, "is not unique") != NULL) {
+    g_atomic_int_inc (&c->not_unique);
+    return FALSE;
+  }
+  if (strstr (message, "G_IS_OBJECT") != NULL) {
+    g_atomic_int_inc (&c->not_object);
+    return FALSE;
+  }
+  return TRUE;
+}
+
+/* The element's request_new_pad, without GStreamer core's checks in front (as in a G_DISABLE_CHECKS build). */
+static GstPad *
+request_direct (GstElement * mux, const gchar * name)
+{
+  GstPadTemplate *templ = gst_element_get_pad_template (mux, "sink_%u");
+
+  g_assert_nonnull (templ);
+  return GST_ELEMENT_GET_CLASS (mux)->request_new_pad (mux, templ, name, NULL);
+}
+
+/* A request for a sink_N that exists returns NULL and leaves the existing pad as it was (linked, still the mux's),
+ * by gst_element_request_pad_simple (GStreamer core logs a critical for that first) or straight to the element;
+ * a name the template can't give returns NULL; sink_%u and NULL still number new pads. */
+static void
+test_request_pad_names (void)
+{
+  /* "sink_", "sink_ 2", "sink_+3" pass core's template check; GstAggregator would read the first as sink_0 */
+  static const gchar *bad[] = { "sink_", "sink_ 2", "sink_+3", "sink_x", "sink_1x", "sink_1_", "sink_-1",
+    "sink_4294967296", "src_0", "foo"
+  };
+  GstElement *mux = gst_element_factory_make ("rdsstreammux", NULL);
+  GstPad *src = gst_pad_new ("src", GST_PAD_SRC);
+  GstPad *sink0, *dup, *found, *a, *b;
+  PadCriticals crit = { 0, 0 };
+
+  g_assert_nonnull (mux);
+  g_test_log_set_fatal_handler (count_pad_criticals, &crit);
+
+  sink0 = gst_element_request_pad_simple (mux, "sink_0");
+  g_assert_nonnull (sink0);
+  g_assert_cmpstr (GST_PAD_NAME (sink0), ==, "sink_0");
+  g_assert_cmpint (gst_pad_link (src, sink0), ==, GST_PAD_LINK_OK);
+
+  /* GStreamer core's own check: a critical for the caller's misuse, then it asks the element anyway */
+  g_test_expect_message ("GStreamer", G_LOG_LEVEL_CRITICAL, "*already has a pad named sink_0*");
+  dup = gst_element_request_pad_simple (mux, "sink_0");
+  g_test_assert_expected_messages ();
+  /* what a caller does with the pad it got: with the bug, gst_element_add_pad had freed it (ASan reports this read) */
+  if (dup != NULL)
+    g_test_message ("got pad %s", GST_PAD_NAME (dup));
+  g_assert_null (dup);
+  dup = request_direct (mux, "sink_0");
+  if (dup != NULL)
+    g_test_message ("got pad %s", GST_PAD_NAME (dup));
+  g_assert_null (dup);
+  g_assert_cmpint (g_atomic_int_get (&crit.not_unique), ==, 0);
+  g_assert_cmpint (g_atomic_int_get (&crit.not_object), ==, 0);
+
+  /* the first pad is untouched: still sink_0 of the mux, linked to the same peer */
+  found = gst_element_get_static_pad (mux, "sink_0");
+  g_assert_true (found == sink0);
+  gst_object_unref (found);
+  g_assert_true (GST_IS_PAD (sink0));
+  g_assert_true (GST_PAD_PARENT (sink0) == mux);
+  g_assert_true (gst_pad_is_linked (sink0));
+  g_assert_true (GST_PAD_PEER (sink0) == src);
+  g_assert_cmpuint (mux->numsinkpads, ==, 1);
+
+  for (guint i = 0; i < G_N_ELEMENTS (bad); i++) {
+    g_test_message ("requesting \"%s\"", bad[i]);
+    g_assert_null (request_direct (mux, bad[i]));
+  }
+  g_assert_cmpuint (mux->numsinkpads, ==, 1);
+  g_assert_cmpint (g_atomic_int_get (&crit.not_unique), ==, 0);
+
+  /* auto-numbering: the next numbers after the highest so far */
+  a = gst_element_request_pad_simple (mux, "sink_%u");
+  b = gst_element_request_pad (mux, gst_element_get_pad_template (mux, "sink_%u"), NULL, NULL);
+  g_assert_nonnull (a);
+  g_assert_nonnull (b);
+  g_assert_cmpstr (GST_PAD_NAME (a), ==, "sink_1");
+  g_assert_cmpstr (GST_PAD_NAME (b), ==, "sink_2");
+  g_assert_null (request_direct (mux, "sink_2"));
+  g_assert_cmpuint (mux->numsinkpads, ==, 3);
+  g_assert_cmpint (g_atomic_int_get (&crit.not_unique), ==, 0);
+
+  /* sink_0 released, it can be requested again */
+  gst_pad_unlink (src, sink0);
+  gst_element_release_request_pad (mux, sink0);
+  gst_object_unref (sink0);
+  sink0 = gst_element_request_pad_simple (mux, "sink_0");
+  g_assert_nonnull (sink0);
+  g_assert_cmpstr (GST_PAD_NAME (sink0), ==, "sink_0");
+  g_assert_cmpint (g_atomic_int_get (&crit.not_unique), ==, 0);
+  g_assert_cmpint (g_atomic_int_get (&crit.not_object), ==, 0);
+
+  gst_element_release_request_pad (mux, a);
+  gst_element_release_request_pad (mux, b);
+  gst_element_release_request_pad (mux, sink0);
+  gst_object_unref (a);
+  gst_object_unref (b);
+  gst_object_unref (sink0);
+  gst_object_unref (src);
+  gst_object_unref (mux);
+  g_test_log_set_fatal_handler (NULL, NULL);
+}
+
 /* Runs @desc until it posts an error; returns it (and its debug string in @debug when not NULL). */
 static GError *
 pipeline_error (const gchar * desc, gchar ** debug)
@@ -2771,6 +2895,7 @@ main (int argc, char **argv)
   g_test_add_func ("/cpu/mux/aggregator-probe", test_aggregator_probe);
   g_test_add_func ("/cpu/mux/factory", test_factory);
   g_test_add_func ("/cpu/mux/properties", test_properties);
+  g_test_add_func ("/cpu/mux/request-pad-names", test_request_pad_names);
   g_test_add_func ("/cpu/mux/no-size", test_no_size);
   g_test_add_func ("/cpu/mux/unsupported-settings", test_unsupported_settings);
   g_test_add_func ("/cpu/mux/latency-on-restart", test_latency_on_restart);
