@@ -2923,22 +2923,43 @@ test_b_frames_timestamps (void)
   }
 }
 
+/* The B frames VA settled on (its b-frames, none with key-int-max 1), read during the run, once it configured. */
+static guint run_va_b_frames;
+
+static void
+read_va_b_frames (Run * r, G_GNUC_UNUSED GstPad * pad, guint frame)
+{
+  GstElement *va;
+  guint b = 0, idr_period = 0;
+
+  if (frame != 10)
+    return;
+  va = gst_bin_get_by_name (GST_BIN (r->enc), "encoder");
+  g_object_get (va, "b-frames", &b, "key-int-max", &idr_period, NULL);
+  gst_object_unref (va);
+  run_va_b_frames = idr_period == 1 ? 0 : b;
+}
+
 /* B frames asked for where VA makes none: the bin follows the B frames VA configured, not num-B-Frames, so the
- * output has the input's timestamps and segment, and DTS = PTS, as without B frames. VA drops them for H.264 with
- * one reference or an IDR period of 2 or less, makes none with an IDR period of 1 (@must_drop), and drops them
- * without L1 references (H.265 on VCN 3); where VA does make them, the output is checked as with B frames. */
+ * output has the input's timestamps and segment, and DTS = PTS, as without B frames. What is expected comes from VA's
+ * own settings, not from the output: VA drops them for H.264 with one reference or an IDR period of 2 or less, makes
+ * none with an IDR period of 1 (@must_drop), and drops them without L1 references (H.265 on VCN 3); where VA keeps
+ * them, the output must be reordered and keep VA's shift. */
 static void
 check_b_frames_dropped (const Codec * c, const gchar * props, gboolean must_drop)
 {
-  Run r = { 0 };
+  Run r = {.hook = read_va_b_frames };
 
+  run_va_b_frames = G_MAXUINT;
   run_simple (c, "pattern=ball", props, 30, &r);
-  if (run_reordered (&r)) {
+  g_assert_cmpuint (run_va_b_frames, !=, G_MAXUINT);
+  g_test_message ("%s with %s: VA's b-frames %u", c->element, props, run_va_b_frames);
+  if (run_va_b_frames > 0) {
     g_assert_false (must_drop);
-    g_test_message ("%s: VA makes B frames with %s", c->element, props);
+    g_assert_true (run_reordered (&r));
     check_b_frames_shifted (&r);
   } else {
-    g_test_message ("%s: no B frames with %s", c->element, props);
+    g_assert_false (run_reordered (&r));
     check_unshifted (&r);
   }
   run_clear (&r);

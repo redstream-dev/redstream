@@ -1626,7 +1626,8 @@ test_rtsp_restart (void)
 #define DEAD_RTSP_URI "rtsp://127.0.0.1:9/none"
 
 /* uri set in READY, after the path was chosen (NULL to READY): stored, and read back, but the next run in READY ->
- * PLAYING still plays the URI checked at NULL to READY; it applies at the next start from NULL. */
+ * PLAYING still plays the URI checked at NULL to READY; it applies at the next start from NULL (an error here, as
+ * nothing listens there). */
 static void
 test_rtsp_uri_set_ready (void)
 {
@@ -1652,7 +1653,23 @@ test_rtsp_uri_set_ready (void)
   g_assert_cmpint (gst_element_set_state (r->pipe, GST_STATE_PLAYING), !=, GST_STATE_CHANGE_FAILURE);
   g_assert_cmpuint (run_pull_size (r, 10, RTSP_W, RTSP_H), ==, 10);
   g_assert_cmpuint (rds_test_rtsp_server_sessions (s), ==, sessions + 1);
-  run_free (r);
+  run_stop (r);
+
+  /* from NULL the next start takes the new uri: nothing listens there, so an error, and no session on the server */
+  g_assert_cmpint (gst_element_set_state (r->pipe, GST_STATE_NULL), ==, GST_STATE_CHANGE_SUCCESS);
+  watch_reset (&r->w);
+  g_assert_cmpint (gst_element_set_state (r->pipe, GST_STATE_PLAYING), !=, GST_STATE_CHANGE_FAILURE);
+  {
+    GstMessage *m = run_wait_error (r);
+    GError *err = NULL;
+
+    gst_message_parse_error (m, &err, NULL);
+    g_test_message ("after NULL: %s", err->message);
+    g_clear_error (&err);
+    gst_message_unref (m);
+  }
+  g_assert_cmpuint (rds_test_rtsp_server_sessions (s), ==, sessions + 1);
+  run_destroy (r);
   g_free (url);
   rds_test_rtsp_server_free (s);
 }
