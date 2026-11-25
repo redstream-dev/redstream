@@ -492,6 +492,51 @@ test_start_errors (void)
   g_assert_cmpuint (warnings_count ("file-loop"), ==, 1);
 }
 
+/* A start that fails after the checks (no uridecodebin3 for a file:// uri) leaves the bin as it was: no child, no
+ * pad, and it starts again once the decoder bin is back. */
+static void
+test_start_failure_restart (void)
+{
+  GstRegistry *reg = gst_registry_get ();
+  GstPluginFeature *f = gst_registry_lookup_feature (reg, "uridecodebin3");
+  GstElement *p, *e;
+  GstBus *bus;
+  GstMessage *m;
+  GError *err = NULL;
+
+  if (f == NULL) {
+    g_test_skip ("no uridecodebin3");
+    return;
+  }
+  p = gst_pipeline_new (NULL);
+  e = gst_element_factory_make ("rdsurisrcbin", NULL);
+  bus = gst_element_get_bus (p);
+  g_object_set (e, "uri", "file:///x.h264", NULL);
+  gst_bin_add (GST_BIN (p), e);
+
+  gst_registry_remove_feature (reg, f);
+  g_assert_cmpint (gst_element_set_state (p, GST_STATE_READY), ==, GST_STATE_CHANGE_FAILURE);
+  m = gst_bus_pop_filtered (bus, GST_MESSAGE_ERROR);
+  g_assert_nonnull (m);
+  gst_message_parse_error (m, &err, NULL);
+  g_test_message ("%s", err->message);
+  g_assert_nonnull (strstr (err->message, "uridecodebin3"));
+  g_clear_error (&err);
+  gst_message_unref (m);
+  g_assert_cmpuint (GST_BIN (e)->numchildren, ==, 0);
+  g_assert_cmpuint (e->numpads, ==, 0);
+  g_assert_cmpint (gst_element_set_state (p, GST_STATE_NULL), ==, GST_STATE_CHANGE_SUCCESS);
+
+  g_assert_true (gst_registry_add_feature (reg, gst_object_ref (f)));
+  g_assert_cmpint (gst_element_set_state (p, GST_STATE_READY), ==, GST_STATE_CHANGE_SUCCESS);
+  g_assert_cmpuint (GST_BIN (e)->numchildren, ==, 1);
+  g_assert_null (gst_bus_pop_filtered (bus, GST_MESSAGE_ERROR));
+  g_assert_cmpint (gst_element_set_state (p, GST_STATE_NULL), ==, GST_STATE_CHANGE_SUCCESS);
+  gst_object_unref (bus);
+  gst_object_unref (p);
+  gst_object_unref (f);
+}
+
 /* ---- decoding (gpu) ---- */
 
 #define CLIP_W 320
@@ -2999,6 +3044,7 @@ main (int argc, char **argv)
   g_test_add_func ("/cpu/urisrcbin/properties", test_properties);
   g_test_add_func ("/cpu/urisrcbin/noop-warning", test_noop_warning);
   g_test_add_func ("/cpu/urisrcbin/start-errors", test_start_errors);
+  g_test_add_func ("/cpu/urisrcbin/start-failure-restart", test_start_failure_restart);
   g_test_add_func ("/cpu/urisrcbin/rtsp-live", test_rtsp_live);
   g_test_add_func ("/cpu/urisrcbin/rtsp-protocols", test_rtsp_protocols);
   g_test_add_func ("/cpu/urisrcbin/rtsp-bad-codec", test_rtsp_bad_codec);
