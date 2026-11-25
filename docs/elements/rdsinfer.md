@@ -317,9 +317,9 @@ behaviour, or **ours**.
   `$XDG_CACHE_HOME/redstream/` when that directory isn't writable. `<gfx>` is the GPU's own architecture (from the
   kernel driver's topology, so `HSA_OVERRIDE_GFX_VERSION` doesn't change it), e.g. `gfx1036`.
 - Each program has a manifest, `<program>.mxr.json`: the ONNX file's SHA-256, the MIGraphX and HIP runtime versions,
-  the GPU architecture and `HSA_OVERRIDE_GFX_VERSION`, the precision, the input name and shape, the output shapes and
-  the compile options. A program is loaded only when its manifest matches what would be compiled now; otherwise it
-  is rebuilt, and the element's log says why. Both files are written through temporary files and renames.
+  the GPU architecture and `HSA_OVERRIDE_GFX_VERSION` (empty counts as unset, as for ROCm), the precision, the input
+  name and shape, the output shapes and the compile options. A program is loaded only when its manifest matches what
+  would be compiled now; otherwise it is rebuilt, and the element's log says why. Both files are written through temporary files and renames.
 - Lookup: `model-engine-file`, then the cache name next to the model, then in `$XDG_CACHE_HOME/redstream/`. A stale
   `model-engine-file` is never overwritten: the rebuilt program goes to the cache name, and later starts load that
   copy with a warning that `model-engine-file` doesn't match. A TensorRT `.engine` file is ignored with a warning.
