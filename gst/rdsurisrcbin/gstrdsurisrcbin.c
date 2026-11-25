@@ -1317,7 +1317,13 @@ add_session (GstRdsUriSrcBin * self)
   gchar *uri;
 
   GST_OBJECT_LOCK (self);
-  /* the run's uri, not the property: a value set since applies at the next start */
+  /* the run's uri, not the property: a value set since applies at the next start. None once the bin went back to
+   * NULL (an attempt that runs while the application stops it, from the attempt's own thread): no session then */
+  if (self->run_uri == NULL) {
+    GST_OBJECT_UNLOCK (self);
+    GST_DEBUG_OBJECT (self, "stopped: no new RTSP session");
+    return FALSE;
+  }
   uri = g_strdup (self->run_uri);
   settings.uri = uri;
   settings.latency = self->latency;
@@ -1621,8 +1627,11 @@ gst_rds_uri_src_bin_change_state (GstElement * element, GstStateChange transitio
   GST_OBJECT_UNLOCK (self);
   switch (transition) {
     case GST_STATE_CHANGE_NULL_TO_READY:
-      if (!check_settings (self) || !make_children (self))
+      if (!check_settings (self) || !make_children (self)) {
+        /* back to as before the start: no run_uri, path or children */
+        remove_children (self);
         return GST_STATE_CHANGE_FAILURE;
+      }
       break;
     case GST_STATE_CHANGE_READY_TO_PAUSED:
       reset_stream (self);

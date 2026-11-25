@@ -2923,22 +2923,43 @@ test_b_frames_timestamps (void)
   }
 }
 
+/* The B frames VA settled on (its b-frames, none with key-int-max 1), read during the run, once it configured. */
+static guint run_va_b_frames;
+
+static void
+read_va_b_frames (Run * r, G_GNUC_UNUSED GstPad * pad, guint frame)
+{
+  GstElement *va;
+  guint b = 0, idr_period = 0;
+
+  if (frame != 10)
+    return;
+  va = gst_bin_get_by_name (GST_BIN (r->enc), "encoder");
+  g_object_get (va, "b-frames", &b, "key-int-max", &idr_period, NULL);
+  gst_object_unref (va);
+  run_va_b_frames = idr_period == 1 ? 0 : b;
+}
+
 /* B frames asked for where VA makes none: the bin follows the B frames VA configured, not num-B-Frames, so the
- * output has the input's timestamps and segment, and DTS = PTS, as without B frames. VA drops them for H.264 with
- * one reference or an IDR period of 2 or less, makes none with an IDR period of 1 (@must_drop), and drops them
- * without L1 references (H.265 on VCN 3); where VA does make them, the output is checked as with B frames. */
+ * output has the input's timestamps and segment, and DTS = PTS, as without B frames. What is expected comes from VA's
+ * own settings, not from the output: VA drops them for H.264 with one reference or an IDR period of 2 or less, makes
+ * none with an IDR period of 1 (@must_drop), and drops them without L1 references (H.265 on VCN 3); where VA keeps
+ * them, the output must be reordered and keep VA's shift. */
 static void
 check_b_frames_dropped (const Codec * c, const gchar * props, gboolean must_drop)
 {
-  Run r = { 0 };
+  Run r = {.hook = read_va_b_frames };
 
+  run_va_b_frames = G_MAXUINT;
   run_simple (c, "pattern=ball", props, 30, &r);
-  if (run_reordered (&r)) {
+  g_assert_cmpuint (run_va_b_frames, !=, G_MAXUINT);
+  g_test_message ("%s with %s: VA's b-frames %u", c->element, props, run_va_b_frames);
+  if (run_va_b_frames > 0) {
     g_assert_false (must_drop);
-    g_test_message ("%s: VA makes B frames with %s", c->element, props);
+    g_assert_true (run_reordered (&r));
     check_b_frames_shifted (&r);
   } else {
-    g_test_message ("%s: no B frames with %s", c->element, props);
+    g_assert_false (run_reordered (&r));
     check_unshifted (&r);
   }
   run_clear (&r);
@@ -2959,6 +2980,68 @@ test_b_frames_dropped (gconstpointer data)
     check_b_frames_dropped (c, "profile=2 num-B-Frames=2 idrinterval=2", TRUE);
     check_b_frames_dropped (c, "profile=2 num-B-Frames=2 idrinterval=1", TRUE);
   }
+}
+
+/* test_b_frames_mid_run's hook: before input frame 29 downstream ("down") starts allowing any profile */
+static void
+allow_any_profile (Run * r, G_GNUC_UNUSED GstPad * pad, guint frame)
+{
+  GstObject *p;
+  GstElement *down;
+  GstCaps *caps;
+
+  if (frame != 29)
+    return;
+  p = gst_object_get_parent (GST_OBJECT (r->enc));
+  down = gst_bin_get_by_name (GST_BIN (p), "down");
+  caps = gst_caps_from_string (r->hevc ? "video/x-h265" : "video/x-h264");
+  g_object_set (down, "caps", caps, NULL);
+  gst_caps_unref (caps);
+  gst_object_unref (down);
+  gst_object_unref (p);
+}
+
+/* B frames allowed again mid-run: profile Main, but downstream first allows only Baseline, so the bin sets VA's
+ * b-frames to 0 (a warning) and the output segment has no B frames (DTS = PTS); then it allows any profile. VA asks
+ * downstream again only when it reconfigures (the resizes at frames 30 and 60), and the bin sets b-frames back to
+ * num-B-Frames there, so VA's b-frames is read again at each new caps. Through both, DTS increases and never goes
+ * above PTS. Where VA then encodes B frames, DTS must be VA's, not the reordered PTS. On GStreamer 1.28 with Mesa
+ * 25.2.8 VA doesn't: once it started in Baseline it keeps choosing it and has lowered its ref-frames to 1, so it
+ * makes no B frames for the rest of the run, and its b-frames reads 2 only because the bin set it after VA built its
+ * GOP (harmless: VA's DTS equals PTS while it reorders nothing). */
+static void
+test_b_frames_mid_run (gconstpointer data)
+{
+  const Codec *c = data;
+  gchar *desc;
+  Run r = {.change_at = 30,.back_at = 60,.hook = allow_any_profile };
+  gboolean reordered = FALSE;
+
+  if (!require_va (c))
+    return;
+  desc = g_strdup_printf ("videotestsrc num-buffers=90 pattern=ball ! capsfilter name=cf caps=video/x-raw,width=%d,"
+      "height=%d,framerate=%d/1 ! %s name=enc %s num-B-Frames=2 ! capsfilter name=down caps=%s ! fakesink name=sink",
+      SW, SH, FPS, c->element, is_hevc (c) ? "" : "profile=2",
+      is_hevc (c) ? "video/x-h265" : "video/x-h264,profile=constrained-baseline");
+  r.change_caps = gst_caps_new_simple ("video/x-raw", "width", G_TYPE_INT, 2 * SW, "height", G_TYPE_INT, 2 * SH,
+      "framerate", GST_TYPE_FRACTION, FPS, 1, NULL);
+  r.back_caps = gst_caps_new_simple ("video/x-raw", "width", G_TYPE_INT, SW, "height", G_TYPE_INT, SH,
+      "framerate", GST_TYPE_FRACTION, FPS, 1, NULL);
+  if (!is_hevc (c))
+    g_test_expect_message ("rdsenc", G_LOG_LEVEL_WARNING, "*num-B-Frames=2*Baseline*");
+  run_pipeline (c, desc, &r, GST_CLOCK_TIME_NONE);
+  g_test_assert_expected_messages ();
+  g_assert_cmpuint (r.out->len, ==, r.in->len);
+  for (guint i = 1; i < r.out->len; i++) {
+    const OutBuf *ob = &g_array_index (r.out, OutBuf, i), *prev = &g_array_index (r.out, OutBuf, i - 1);
+
+    g_assert_cmpuint (ob->dts, >, prev->dts);
+    g_assert_cmpuint (ob->dts, <=, ob->pts);
+    reordered |= ob->pts < prev->pts;
+  }
+  g_test_message ("%s: %s after the renegotiations", c->element, reordered ? "B frames" : "no B frames");
+  run_clear (&r);
+  g_free (desc);
 }
 
 /* copy-meta: the input's batch meta reaches the output buffer of the same frame (with B frames too); without it
@@ -4193,6 +4276,8 @@ main (int argc, char **argv)
   g_test_add_func ("/gpu/enc/b-frames-timestamps-h264", test_b_frames_timestamps);
   g_test_add_data_func ("/gpu/enc/b-frames-dropped-h264", &codecs[0], test_b_frames_dropped);
   g_test_add_data_func ("/gpu/enc/b-frames-dropped-h265", &codecs[1], test_b_frames_dropped);
+  g_test_add_data_func ("/gpu/enc/b-frames-mid-run-h264", &codecs[0], test_b_frames_mid_run);
+  g_test_add_data_func ("/gpu/enc/b-frames-mid-run-h265", &codecs[1], test_b_frames_mid_run);
   g_test_add_data_func ("/gpu/enc/copy-meta-h264", &codecs[0], test_copy_meta);
   g_test_add_data_func ("/gpu/enc/copy-meta-h265", &codecs[1], test_copy_meta);
   g_test_add_data_func ("/gpu/enc/inputs-h264", &codecs[0], test_inputs);

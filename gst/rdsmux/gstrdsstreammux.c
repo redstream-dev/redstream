@@ -198,6 +198,8 @@ struct _GstRdsStreamMux
                                  * thread could still deadlock against a direct pad-deleted push. */
   GRecMutex request_lock;       /* makes a request's name check and its add one step. Recursive: a pad-added
                                  * handler may request another pad */
+  gint64 max_index;             /* the highest sink_N number given so far, never lowered (request_lock; -1: none),
+                                 * as GstAggregator's own counter for the next sink_%u */
 
   /* wakes aggregate () waiting with every source ended under drop-pipeline-eos (wait_lock) */
   GMutex wait_lock;
@@ -418,15 +420,21 @@ gst_rds_stream_mux_create_new_pad (GstAggregator * agg, GstPadTemplate * templ, 
 
   if (pad != NULL) {
     const gchar *name = GST_PAD_NAME (pad);
+    GstRdsStreamMux *self = GST_RDS_STREAM_MUX (agg);
+    guint index = (guint) g_ascii_strtoull (name + strlen ("sink_"), NULL, 10);
 
-    GST_RDS_STREAM_MUX_PAD (pad)->index = (guint) g_ascii_strtoull (name + strlen ("sink_"), NULL, 10);
+    GST_RDS_STREAM_MUX_PAD (pad)->index = index;
+    /* from request_new_pad, under request_lock */
+    self->max_index = MAX (self->max_index, (gint64) index);
   }
   return pad;
 }
 
 /* GstAggregator's request_new_pad ignores gst_element_add_pad's result: for a name already taken the new pad is
  * dropped (freed) and still returned. So a taken name is refused here, before chaining up, as is a name the template
- * can't give (GstAggregator would read "sink_" as sink_0). NULL and "sink_%u" take GstAggregator's next number. */
+ * can't give (GstAggregator would read "sink_" as sink_0). NULL and "sink_%u" take GstAggregator's next number, one
+ * more than the highest so far, which it keeps in a gint: explicit numbers go up to G_MAXINT - 1, and an automatic
+ * one is refused once G_MAXINT was given, so its counter never overflows. */
 static GstPad *
 gst_rds_stream_mux_request_new_pad (GstElement * element, GstPadTemplate * templ, const gchar * name,
     const GstCaps * caps)
@@ -440,9 +448,8 @@ gst_rds_stream_mux_request_new_pad (GstElement * element, GstPadTemplate * templ
     gchar *canonical;
     GstPad *existing;
 
-    /* GstAggregator keeps pad numbers in a gint */
     if (!g_str_has_prefix (name, "sink_")
-        || !g_ascii_string_to_unsigned (name + strlen ("sink_"), 10, 0, G_MAXINT, &v, NULL)) {
+        || !g_ascii_string_to_unsigned (name + strlen ("sink_"), 10, 0, G_MAXINT - 1, &v, NULL)) {
       g_rec_mutex_unlock (&self->request_lock);
       GST_WARNING_OBJECT (self, "bad pad name %s", name);
       return NULL;
@@ -456,6 +463,10 @@ gst_rds_stream_mux_request_new_pad (GstElement * element, GstPadTemplate * templ
       gst_object_unref (existing);
       return NULL;
     }
+  } else if (self->max_index >= G_MAXINT) {
+    g_rec_mutex_unlock (&self->request_lock);
+    GST_WARNING_OBJECT (self, "no sink pad number left after sink_%d", G_MAXINT);
+    return NULL;
   }
   pad = GST_ELEMENT_CLASS (gst_rds_stream_mux_parent_class)->request_new_pad (element, templ, name, caps);
   g_rec_mutex_unlock (&self->request_lock);
@@ -2024,6 +2035,7 @@ gst_rds_stream_mux_init (GstRdsStreamMux * self)
   g_queue_init (&self->deferred);
   g_rec_mutex_init (&self->push_lock);
   g_rec_mutex_init (&self->request_lock);
+  self->max_index = -1;
   g_mutex_init (&self->wait_lock);
   g_cond_init (&self->wait_cond);
   self->batch_start = GST_CLOCK_TIME_NONE;

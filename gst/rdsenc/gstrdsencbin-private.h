@@ -158,7 +158,7 @@ struct _GstRdsEncBinPrivate
   guint64 out_start;            /* and its start, as VA sent it */
   GstClockTime va_shift;        /* VA's timestamp shift on the current output segment */
   GstClockTime shift;           /* what the src probe removes: va_shift when VA encodes no B frames, else 0 */
-  gboolean dts_is_pts;          /* VA encodes no B frames on the current output segment: output DTS = PTS */
+  gboolean dts_is_pts;          /* VA encodes no B frames (read at each output SEGMENT and CAPS): output DTS = PTS */
   VideoSize in_size;            /* the VA encoder's input caps */
   GstClockTime in_since;        /* input PTS of the first frame with in_size (NONE: none yet, or out_size is it) */
   gboolean in_since_pts;        /* in_since is that frame's PTS (FALSE: it had none, in_since is 0) */

@@ -492,6 +492,51 @@ test_start_errors (void)
   g_assert_cmpuint (warnings_count ("file-loop"), ==, 1);
 }
 
+/* A start that fails after the checks (no uridecodebin3 for a file:// uri) leaves the bin as it was: no child, no
+ * pad, and it starts again once the decoder bin is back. */
+static void
+test_start_failure_restart (void)
+{
+  GstRegistry *reg = gst_registry_get ();
+  GstPluginFeature *f = gst_registry_lookup_feature (reg, "uridecodebin3");
+  GstElement *p, *e;
+  GstBus *bus;
+  GstMessage *m;
+  GError *err = NULL;
+
+  if (f == NULL) {
+    g_test_skip ("no uridecodebin3");
+    return;
+  }
+  p = gst_pipeline_new (NULL);
+  e = gst_element_factory_make ("rdsurisrcbin", NULL);
+  bus = gst_element_get_bus (p);
+  g_object_set (e, "uri", "file:///x.h264", NULL);
+  gst_bin_add (GST_BIN (p), e);
+
+  gst_registry_remove_feature (reg, f);
+  g_assert_cmpint (gst_element_set_state (p, GST_STATE_READY), ==, GST_STATE_CHANGE_FAILURE);
+  m = gst_bus_pop_filtered (bus, GST_MESSAGE_ERROR);
+  g_assert_nonnull (m);
+  gst_message_parse_error (m, &err, NULL);
+  g_test_message ("%s", err->message);
+  g_assert_nonnull (strstr (err->message, "uridecodebin3"));
+  g_clear_error (&err);
+  gst_message_unref (m);
+  g_assert_cmpuint (GST_BIN (e)->numchildren, ==, 0);
+  g_assert_cmpuint (e->numpads, ==, 0);
+  g_assert_cmpint (gst_element_set_state (p, GST_STATE_NULL), ==, GST_STATE_CHANGE_SUCCESS);
+
+  g_assert_true (gst_registry_add_feature (reg, gst_object_ref (f)));
+  g_assert_cmpint (gst_element_set_state (p, GST_STATE_READY), ==, GST_STATE_CHANGE_SUCCESS);
+  g_assert_cmpuint (GST_BIN (e)->numchildren, ==, 1);
+  g_assert_null (gst_bus_pop_filtered (bus, GST_MESSAGE_ERROR));
+  g_assert_cmpint (gst_element_set_state (p, GST_STATE_NULL), ==, GST_STATE_CHANGE_SUCCESS);
+  gst_object_unref (bus);
+  gst_object_unref (p);
+  gst_object_unref (f);
+}
+
 /* ---- decoding (gpu) ---- */
 
 #define CLIP_W 320
@@ -1581,7 +1626,8 @@ test_rtsp_restart (void)
 #define DEAD_RTSP_URI "rtsp://127.0.0.1:9/none"
 
 /* uri set in READY, after the path was chosen (NULL to READY): stored, and read back, but the next run in READY ->
- * PLAYING still plays the URI checked at NULL to READY; it applies at the next start from NULL. */
+ * PLAYING still plays the URI checked at NULL to READY; it applies at the next start from NULL (an error here, as
+ * nothing listens there). */
 static void
 test_rtsp_uri_set_ready (void)
 {
@@ -1607,7 +1653,23 @@ test_rtsp_uri_set_ready (void)
   g_assert_cmpint (gst_element_set_state (r->pipe, GST_STATE_PLAYING), !=, GST_STATE_CHANGE_FAILURE);
   g_assert_cmpuint (run_pull_size (r, 10, RTSP_W, RTSP_H), ==, 10);
   g_assert_cmpuint (rds_test_rtsp_server_sessions (s), ==, sessions + 1);
-  run_free (r);
+  run_stop (r);
+
+  /* from NULL the next start takes the new uri: nothing listens there, so an error, and no session on the server */
+  g_assert_cmpint (gst_element_set_state (r->pipe, GST_STATE_NULL), ==, GST_STATE_CHANGE_SUCCESS);
+  watch_reset (&r->w);
+  g_assert_cmpint (gst_element_set_state (r->pipe, GST_STATE_PLAYING), !=, GST_STATE_CHANGE_FAILURE);
+  {
+    GstMessage *m = run_wait_error (r);
+    GError *err = NULL;
+
+    gst_message_parse_error (m, &err, NULL);
+    g_test_message ("after NULL: %s", err->message);
+    g_clear_error (&err);
+    gst_message_unref (m);
+  }
+  g_assert_cmpuint (rds_test_rtsp_server_sessions (s), ==, sessions + 1);
+  run_destroy (r);
   g_free (url);
   rds_test_rtsp_server_free (s);
 }
@@ -2999,6 +3061,7 @@ main (int argc, char **argv)
   g_test_add_func ("/cpu/urisrcbin/properties", test_properties);
   g_test_add_func ("/cpu/urisrcbin/noop-warning", test_noop_warning);
   g_test_add_func ("/cpu/urisrcbin/start-errors", test_start_errors);
+  g_test_add_func ("/cpu/urisrcbin/start-failure-restart", test_start_failure_restart);
   g_test_add_func ("/cpu/urisrcbin/rtsp-live", test_rtsp_live);
   g_test_add_func ("/cpu/urisrcbin/rtsp-protocols", test_rtsp_protocols);
   g_test_add_func ("/cpu/urisrcbin/rtsp-bad-codec", test_rtsp_bad_codec);

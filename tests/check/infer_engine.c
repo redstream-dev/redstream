@@ -498,6 +498,40 @@ test_build_and_cache (void)
   g_free (onnx);
 }
 
+/* HSA_OVERRIDE_GFX_VERSION set to the empty string is unset (ROCm treats it so; the image's build argument can leave
+ * it empty): a program built with it empty loads with it unset, no rebuild. The first open, with the real value,
+ * initializes HIP, which reads the variable only then; the later opens change only what the manifest records. */
+static void
+test_empty_hsa_override (void)
+{
+  gchar *onnx, *dir, *saved = g_strdup (g_getenv ("HSA_OVERRIDE_GFX_VERSION"));
+  RdsInferEngine *e;
+
+  RDS_TEST_REQUIRE_GPU ();
+  dir = make_model_dir (SCALE2, &onnx);
+  e = open_engine (onnx, NULL, 1, FALSE, dims_64x48, FALSE);
+  rds_infer_engine_free (e);
+
+  g_setenv ("HSA_OVERRIDE_GFX_VERSION", "", TRUE);
+  e = open_engine (onnx, NULL, 1, FALSE, dims_64x48, FALSE);
+  /* rebuilt only when the real value was set */
+  g_assert_cmpint (rds_infer_engine_was_built (e), ==, saved != NULL && *saved != '\0');
+  rds_infer_engine_free (e);
+
+  g_unsetenv ("HSA_OVERRIDE_GFX_VERSION");
+  e = open_engine (onnx, NULL, 1, FALSE, dims_64x48, FALSE);
+  g_assert_false (rds_infer_engine_was_built (e));
+  check_scale2 (e, 1, 0.0f);
+  rds_infer_engine_free (e);
+
+  if (saved != NULL)
+    g_setenv ("HSA_OVERRIDE_GFX_VERSION", saved, TRUE);
+  g_free (saved);
+  remove_dir (dir);
+  g_free (dir);
+  g_free (onnx);
+}
+
 /* An edited manifest hash, a changed model, force_rebuild: each rebuilds, saying why. */
 static void
 test_invalidation (void)
@@ -2069,6 +2103,7 @@ main (int argc, char **argv)
   g_test_add_func ("/cpu/infer-engine/symbolic-batch", test_symbolic_batch);
   g_test_add_func ("/cpu/infer-engine/invalid-options", test_invalid_options);
   g_test_add_func ("/gpu/infer-engine/build-and-cache", test_build_and_cache);
+  g_test_add_func ("/gpu/infer-engine/empty-hsa-override", test_empty_hsa_override);
   g_test_add_func ("/gpu/infer-engine/invalidation", test_invalidation);
   g_test_add_func ("/gpu/infer-engine/engine-file", test_engine_file);
   g_test_add_func ("/gpu/infer-engine/no-build", test_no_build);

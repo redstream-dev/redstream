@@ -167,7 +167,7 @@ typedef struct
   gchar *gfx;                   /* the device's own architecture, e.g. gfx1036 */
   gchar *arch;                  /* HIP's gcnArchName, with feature suffixes (what programs are compiled for) */
   gint hip_runtime;
-  gchar *hsa_override;          /* HSA_OVERRIDE_GFX_VERSION, or NULL */
+  gchar *hsa_override;          /* HSA_OVERRIDE_GFX_VERSION, or NULL when unset or empty */
 } DeviceInfo;
 
 static void
@@ -229,6 +229,7 @@ static gboolean
 device_info_get (guint gpu_id, DeviceInfo * d, GError ** error)
 {
   hipDeviceProp_t prop;
+  const gchar *override;
 
   memset (d, 0, sizeof *d);
   if (!HIP_CHECK (hipGetDeviceProperties (&prop, (int) gpu_id), error)
@@ -238,7 +239,10 @@ device_info_get (guint gpu_id, DeviceInfo * d, GError ** error)
   d->gfx = kfd_gfx_name (&prop);
   if (!d->gfx)
     d->gfx = g_strndup (d->arch, strcspn (d->arch, ":"));
-  d->hsa_override = g_strdup (g_getenv ("HSA_OVERRIDE_GFX_VERSION"));
+  /* empty is unset, as for ROCm (the image's HSA_OVERRIDE_GFX_VERSION build argument may leave it empty): the same
+   * manifest either way, so no rebuild */
+  override = g_getenv ("HSA_OVERRIDE_GFX_VERSION");
+  d->hsa_override = override != NULL && *override != '\0' ? g_strdup (override) : NULL;
   return TRUE;
 }
 
