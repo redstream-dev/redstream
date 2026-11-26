@@ -6,9 +6,14 @@
 #   docker run -it --rm --device=/dev/kfd --device=/dev/dri \
 #     --group-add $(getent group render | cut -d: -f3) --group-add $(getent group video | cut -d: -f3) \
 #     --security-opt seccomp=unconfined -v $HOME/Workspace:/workspace redstream:dev
-FROM rocm/dev-ubuntu-24.04:10.1.0-full
+# The base image is pinned by digest and the ROCm packages by version: AMD's repos serve newer releases under the same
+# names (MIGraphX 2.19 pulls in the ROCm 10.2 libraries for every target next to the base's 10.1 ones, ~18 GB), and
+# the tests, soaks and numbers in README.md come from this stack.
+FROM rocm/dev-ubuntu-24.04:10.1.0-full@sha256:5ed1362ea542a928651e4c710b44024ebe98870f74159cb70f0265aec8ef0abe
 
 ARG GST_VERSION=1.28.8
+ARG MIGRAPHX_VERSION=2.18.0-1
+ARG ROCM_PKG_VERSION=10.1.0-3
 # GPU arch for the ROCm math libs MIGraphX depends on. The default is for RDNA2 APUs such as the Raphael iGPU
 # (gfx1036), which ROCm doesn't support: they run gfx1030 code through HSA_OVERRIDE_GFX_VERSION=10.3.0. For a GPU ROCm
 # supports, pass its own target and an empty override (ROCm treats an empty value as unset).
@@ -28,9 +33,9 @@ RUN echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/amdrocm.gpg] https://stabl
       > /etc/apt/sources.list.d/amd-migraphx.list \
  && printf "/opt/rocm/core-10.1/lib\n/opt/rocm/extras-10/lib\n" > /etc/ld.so.conf.d/rocm.conf \
  && apt-get update && apt-get install -y --no-install-recommends \
-      amdrocm10-migraphx amdrocm10-migraphx-dev \
+      amdrocm10-migraphx=${MIGRAPHX_VERSION} amdrocm10-migraphx-dev=${MIGRAPHX_VERSION} \
       amdrocm-dnn10.1-${GFX} amdrocm-blas10.1-${GFX} \
-      amdrocm-decode-dev amdrocm-rpp-dev amdrocm-hipify \
+      amdrocm-decode-dev=${ROCM_PKG_VERSION} amdrocm-rpp-dev=${ROCM_PKG_VERSION} amdrocm-hipify=${ROCM_PKG_VERSION} \
       build-essential cmake ninja-build flex bison git pkg-config python3-pip \
       libglib2.0-dev liborc-0.4-dev zlib1g-dev libva-dev libdrm-dev mesa-va-drivers vainfo \
       libpango1.0-dev libcairo2-dev libjson-glib-dev \
