@@ -237,6 +237,7 @@ gst-libs/rds/      libgstrds-1.0 (umbrella header rds.h):
   rds-meta*, rds-osd-types  batch/frame/object/user/display meta, pools, deep copy
   rds-gst-meta       RdsMeta GstMeta on buffers (gst_buffer_get_rds_batch_meta)
   rds-event          stream events (pad added/deleted, stream start/EOS/segment/reset)
+  rds-message        bus messages (the stream-EOS element message rdsstreammux posts)
   rds_compat.h       DeepStream compat header (+ rds-compat-aliases.h, rds-compat-remap.c); rds_compat_infer.h
                      (C++) adds the custom parser ABI names, for parser libraries only
   rds-infer*.h       rdsinfer types (C), its tensor output meta (rds-infer-meta.h) and the custom bbox and classifier

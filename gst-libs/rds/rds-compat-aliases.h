@@ -264,6 +264,11 @@ typedef RdsEventType GstNvEventType;
 #define gst_nvevent_parse_stream_reset rds_event_parse_stream_reset
 #define gst_nvevent_parse_stream_start rds_event_parse_stream_start
 
+/* ---- bus messages (gst-nvmessage.h) ---- */
+#define gst_nvmessage_new_stream_eos rds_message_new_stream_eos
+#define gst_nvmessage_is_stream_eos rds_message_is_stream_eos
+#define gst_nvmessage_parse_stream_eos rds_message_parse_stream_eos
+
 /* ---- nvinfer layer, network and object types (nvdsinfer.h) ---- */
 #define NVDSINFER_MAX_DIMS RDS_INFER_MAX_DIMS
 typedef RdsInferDims NvDsInferDims;

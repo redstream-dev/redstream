@@ -213,6 +213,12 @@ downstream in order with the batches, after the mux's own stream-start, caps and
 | `rds-stream-reset (N)` | before the source's first event or frame after a flush of that pad |
 | `rds-pad-deleted (N)` | the pad is released, if its `rds-pad-added` went out; after any batch being built then (it may hold the pad's last frame) |
 
+**Stream-EOS message.** When a sink pad receives EOS, the mux also posts a stream-EOS element message on the bus
+with the pad's number (N), as nvstreammux does: an app learns that source N ended without a pad probe. Its
+constructor and parsers are in [`rds/rds-message.h`](../../gst-libs/rds/rds-message.h) (`gst_nvmessage_*` in the
+compat header). It is posted from the source's streaming thread as the EOS arrives, so it can come before the batches
+holding that source's last frames; the `rds-stream-eos (N)` event follows them.
+
 The pipeline EOS goes downstream when every source has ended, unless `drop-pipeline-eos` is set. With
 `drop-pipeline-eos` and every source ended, the mux waits for a new source; its `rds-pad-added` goes out with the new
 source's first data.

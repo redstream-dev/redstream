@@ -819,6 +819,17 @@ Events are custom events with their own `GstEventType` numbers, so dispatching o
 
 Not aliased: `GST_NVEVENT_UPDATE_CAPS` and `gst_nvevent_new_update_caps` (no Redstream counterpart yet).
 
+## Bus messages (gst-nvmessage)
+
+The stream-EOS element message that `rdsstreammux` posts when one of its sink pads receives EOS
+([rdsstreammux](elements/rdsstreammux.md)); declared in `rds/rds-message.h`.
+
+| DeepStream name | Redstream name | Status | Notes | Source |
+|---|---|---|---|---|
+| `gst_nvmessage_new_stream_eos` | `rds_message_new_stream_eos` | supported |  | [ref](https://archive.docs.nvidia.com/metropolis/deepstream/7.1/sdk-api/group__gst__message__plugin.html) |
+| `gst_nvmessage_is_stream_eos` | `rds_message_is_stream_eos` | supported |  | [ref](https://archive.docs.nvidia.com/metropolis/deepstream/7.1/sdk-api/group__gst__message__plugin.html) |
+| `gst_nvmessage_parse_stream_eos` | `rds_message_parse_stream_eos` | supported | the stream id is the sink pad's number | [ref](https://archive.docs.nvidia.com/metropolis/deepstream/7.1/sdk-api/group__gst__message__plugin.html) |
+
 ## nvinfer custom parser ABI (nvdsinfer.h, nvdsinfer_custom_impl.h)
 
 `rds/rds-infer.h` has the layer, network and object types (C and C++); `rds/rds-infer-custom-impl.h` has the parser
