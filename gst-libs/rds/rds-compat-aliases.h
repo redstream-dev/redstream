@@ -291,6 +291,38 @@ typedef struct RdsAnalyticsObjInfo NvDsAnalyticsObjInfo;
 #define NVDS_USER_FRAME_META_NVDSANALYTICS RDS_FRAME_META_ANALYTICS
 #define NVDS_USER_OBJ_META_NVDSANALYTICS RDS_OBJ_META_ANALYTICS
 
+/* ---- app YAML config helpers (nvds_yml_parser.h; ours: rds/rds-yml-parser.h, libgstrds-yml-parser) ---- */
+/* As macros, so this header doesn't need rds-yml-parser.h: apps include it where DeepStream apps include
+ * nvds_yml_parser.h. */
+#define NvDsYamlParserStatus RdsYamlParserStatus
+#define NVDS_YAML_PARSER_SUCCESS RDS_YAML_PARSER_SUCCESS
+#define NVDS_YAML_PARSER_DISABLED RDS_YAML_PARSER_DISABLED
+#define NVDS_YAML_PARSER_ERROR RDS_YAML_PARSER_ERROR
+#define NvDsGieType RdsGieType
+#define NVDS_GIE_PLUGIN_INFER RDS_GIE_PLUGIN_INFER
+#define NVDS_GIE_PLUGIN_INFER_SERVER RDS_GIE_PLUGIN_INFER_SERVER
+#define NvDsYamlCodecStatus RdsYamlCodecStatus
+#define nvds_parse_file_source rds_parse_file_source
+#define nvds_parse_uridecodebin rds_parse_uridecodebin
+#define nvds_parse_rtsp_source rds_parse_rtsp_source
+#define nvds_parse_v4l2src rds_parse_v4l2src
+#define nvds_parse_multifilesrc rds_parse_multifilesrc
+#define nvds_parse_alsasrc rds_parse_alsasrc
+#define nvds_parse_streammux rds_parse_streammux
+#define nvds_parse_tracker rds_parse_tracker
+#define nvds_parse_osd rds_parse_osd
+#define nvds_parse_tiler rds_parse_tiler
+#define nvds_parse_gie rds_parse_gie
+#define nvds_parse_egl_sink rds_parse_egl_sink
+#define nvds_parse_3d_sink rds_parse_3d_sink
+#define nvds_parse_file_sink rds_parse_file_sink
+#define nvds_parse_fake_sink rds_parse_fake_sink
+#define nvds_parse_source_list rds_parse_source_list
+#define nvds_parse_gie_type rds_parse_gie_type
+#define nvds_parse_codec_status rds_parse_codec_status
+#define nvds_parse_nvv4l2h264enc rds_parse_h264enc
+#define nvds_parse_nvv4l2h265enc rds_parse_h265enc
+
 /* The custom bbox parser ABI aliases (nvdsinfer_custom_impl.h) are C++ and live in rds/rds_compat_infer.h. */
 
 #endif /* RDS_COMPAT_ALIASES_H */
