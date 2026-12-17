@@ -20,6 +20,9 @@ Functions are aliased with object-like macros, so calls and `&function` work. Wh
 slightly (a `const` parameter, a `gboolean` instead of `void` result), calls compile unchanged but assigning the
 function to a pointer declared with DeepStream's exact prototype does not; the Notes column flags those.
 
+`rds/rds_compat.h` includes `<stdbool.h>`, as DeepStream's `nvdsmeta.h`, `nvbufsurface.h` and `nvll_osd_struct.h` do:
+DeepStream C apps use `bool` and `true` without including it themselves.
+
 `RDS_COMPAT_NO_MACROS` turns off only the `gst_element_factory_make` / `gst_parse_launch` redirects; every alias
 below stays available.
 

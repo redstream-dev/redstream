@@ -19,6 +19,9 @@
 #ifndef RDS_COMPAT_H
 #define RDS_COMPAT_H
 
+/* DeepStream's metadata, surface and OSD headers include <stdbool.h>, and DeepStream C apps use bool and true
+ * without including it themselves. */
+#include <stdbool.h>
 #include <gst/gst.h>
 #include <rds/rds-compat-remap.h>
 #include <rds/rds.h>

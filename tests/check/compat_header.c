@@ -2,6 +2,21 @@
 /* Compiles like an app: includes the compat header and calls the *unprefixed* GStreamer functions. */
 #include <rds/rds_compat.h>
 
+/* DeepStream's nvdsmeta.h includes <stdbool.h>, and apps use bool and true without including it themselves. */
+static bool
+compat_bool_value (void)
+{
+  return true;
+}
+
+static void
+test_stdbool (void)
+{
+  bool b = compat_bool_value ();
+
+  g_assert_true (b == true && false == !b);
+}
+
 static const gchar *
 factory_name_of (GstElement * e)
 {
@@ -66,6 +81,7 @@ main (int argc, char **argv)
    * gst_element_register is not redirected by the compat header. */
   g_assert_true (gst_element_register (NULL, "rdsinfer", GST_RANK_NONE, GST_TYPE_BIN));
 
+  g_test_add_func ("/compat-header/stdbool", test_stdbool);
   g_test_add_func ("/compat-header/factory-make", test_macro_remaps_factory_make);
   g_test_add_func ("/compat-header/factory-make-aliased", test_macro_remaps_aliased_name);
   g_test_add_func ("/compat-header/parse-launch-aliased", test_macro_remaps_parse_launch);
