@@ -20,6 +20,9 @@ Functions are aliased with object-like macros, so calls and `&function` work. Wh
 slightly (a `const` parameter, a `gboolean` instead of `void` result), calls compile unchanged but assigning the
 function to a pointer declared with DeepStream's exact prototype does not; the Notes column flags those.
 
+`rds/rds_compat.h` includes `<stdbool.h>`, as DeepStream's `nvdsmeta.h`, `nvbufsurface.h` and `nvll_osd_struct.h` do:
+DeepStream C apps use `bool` and `true` without including it themselves.
+
 `RDS_COMPAT_NO_MACROS` turns off only the `gst_element_factory_make` / `gst_parse_launch` redirects; every alias
 below stays available.
 
@@ -815,6 +818,65 @@ Events are custom events with their own `GstEventType` numbers, so dispatching o
 | `gst_nvevent_parse_stream_start` | `rds_event_parse_stream_start` | supported | returns `gboolean` (DeepStream: `void`); calls compile unchanged, but assigning it to a pointer with DeepStream's exact prototype does not compile | [ref](https://docs.nvidia.com/metropolis/deepstream/dev-guide/sdk-api/sources_2includes_2gst-nvevent_8h.html) |
 
 Not aliased: `GST_NVEVENT_UPDATE_CAPS` and `gst_nvevent_new_update_caps` (no Redstream counterpart yet).
+
+## Bus messages (gst-nvmessage)
+
+The stream-EOS element message that `rdsstreammux` posts when one of its sink pads receives EOS
+([rdsstreammux](elements/rdsstreammux.md)); declared in `rds/rds-message.h`.
+
+| DeepStream name | Redstream name | Status | Notes | Source |
+|---|---|---|---|---|
+| `gst_nvmessage_new_stream_eos` | `rds_message_new_stream_eos` | supported |  | [ref](https://archive.docs.nvidia.com/metropolis/deepstream/7.1/sdk-api/group__gst__message__plugin.html) |
+| `gst_nvmessage_is_stream_eos` | `rds_message_is_stream_eos` | supported |  | [ref](https://archive.docs.nvidia.com/metropolis/deepstream/7.1/sdk-api/group__gst__message__plugin.html) |
+| `gst_nvmessage_parse_stream_eos` | `rds_message_parse_stream_eos` | supported | the stream id is the sink pad's number | [ref](https://archive.docs.nvidia.com/metropolis/deepstream/7.1/sdk-api/group__gst__message__plugin.html) |
+
+## App YAML config helpers (nvds_yml_parser)
+
+DeepStream apps such as `deepstream-test3` read their YAML config with `nvds_parse_*`, which set an element's
+properties from a group of the file. Ours are `rds_parse_*` in `rds/rds-yml-parser.h`, in the separate library
+libgstrds-yml-parser-1.0 (pkg-config `redstream-yml-parser-1.0`; built when libyaml is found), as DeepStream has
+`libnvds_yml_parser`. A port includes `rds/rds-yml-parser.h` where it includes `nvds_yml_parser.h`, and links the
+library; the compat header aliases the names. The behaviour follows DeepStream 8.0's library, observed:
+
+- Each function takes only the element it is for (the Redstream element the DeepStream factory maps to, or the stock
+  GStreamer one): another element is an error.
+- No such group: success, nothing set. `enable: 0` in the group: `NVDS_YAML_PARSER_DISABLED`, nothing set (every
+  element function but the mux's).
+- A key that names no writable property is skipped with a message on stderr. **Ours:** any writable property of the
+  element can be set; DeepStream 8.0 takes only a fixed list per element and skips the rest.
+- **Ours:** a missing or malformed file, or a value the property can't take, is `NVDS_YAML_PARSER_ERROR` with a
+  message; DeepStream 8.0 aborts (an uncaught yaml-cpp exception). Properties set before the bad value stay set.
+- **Ours:** an absolute `config-file-path` or `model-engine-file` stays as written; DeepStream 8.0 drops the file
+  name from one that doesn't exist (`/abs/pgie.txt` became `/abs`).
+
+| DeepStream name | Redstream name | Status | Notes | Source |
+|---|---|---|---|---|
+| `NvDsYamlParserStatus` | `RdsYamlParserStatus` | supported | `NVDS_YAML_PARSER_SUCCESS`, `_DISABLED`, `_ERROR` | [ref](https://archive.docs.nvidia.com/metropolis/deepstream/7.1/sdk-api/group__yamlparser__api.html) |
+| `NvDsGieType` | `RdsGieType` | supported | `NVDS_GIE_PLUGIN_INFER`, `NVDS_GIE_PLUGIN_INFER_SERVER` (no Redstream counterpart) | [ref](https://archive.docs.nvidia.com/metropolis/deepstream/7.1/sdk-api/group__yamlparser__api.html) |
+| `NvDsYamlCodecStatus` | `RdsYamlCodecStatus` | supported |  | [ref](https://archive.docs.nvidia.com/metropolis/deepstream/7.1/sdk-api/group__yamlparser__api.html) |
+| `nvds_parse_file_source` | `rds_parse_file_source` | supported | `filesrc` | [ref](https://archive.docs.nvidia.com/metropolis/deepstream/7.1/sdk-api/group__yamlparser__api.html) |
+| `nvds_parse_uridecodebin` | `rds_parse_uridecodebin` | supported | `uridecodebin` | [ref](https://archive.docs.nvidia.com/metropolis/deepstream/7.1/sdk-api/group__yamlparser__api.html) |
+| `nvds_parse_rtsp_source` | `rds_parse_rtsp_source` | supported | `rtspsrc` | [ref](https://archive.docs.nvidia.com/metropolis/deepstream/7.1/sdk-api/group__yamlparser__api.html) |
+| `nvds_parse_v4l2src` | `rds_parse_v4l2src` | supported | `v4l2src` | [ref](https://archive.docs.nvidia.com/metropolis/deepstream/7.1/sdk-api/group__yamlparser__api.html) |
+| `nvds_parse_multifilesrc` | `rds_parse_multifilesrc` | supported | `multifilesrc` | [ref](https://archive.docs.nvidia.com/metropolis/deepstream/7.1/sdk-api/group__yamlparser__api.html) |
+| `nvds_parse_alsasrc` | `rds_parse_alsasrc` | supported | `alsasrc` | [ref](https://archive.docs.nvidia.com/metropolis/deepstream/7.1/sdk-api/group__yamlparser__api.html) |
+| `nvds_parse_streammux` | `rds_parse_streammux` | supported | `rdsstreammux`; no `enable` key, as on DeepStream 8.0 | [ref](https://archive.docs.nvidia.com/metropolis/deepstream/7.1/sdk-api/group__yamlparser__api.html) |
+| `nvds_parse_tracker` | `rds_parse_tracker` | supported | `rdstracker` | [ref](https://archive.docs.nvidia.com/metropolis/deepstream/7.1/sdk-api/group__yamlparser__api.html) |
+| `nvds_parse_osd` | `rds_parse_osd` | supported | `rdsosd` | [ref](https://archive.docs.nvidia.com/metropolis/deepstream/7.1/sdk-api/group__yamlparser__api.html) |
+| `nvds_parse_tiler` | `rds_parse_tiler` | supported | `rdsmultistreamtiler` | [ref](https://archive.docs.nvidia.com/metropolis/deepstream/7.1/sdk-api/group__yamlparser__api.html) |
+| `nvds_parse_gie` | `rds_parse_gie` | supported | `rdsinfer`; relative `config-file-path` and `model-engine-file` are taken from the YAML file's directory | [ref](https://archive.docs.nvidia.com/metropolis/deepstream/7.1/sdk-api/group__yamlparser__api.html) |
+| `nvds_parse_egl_sink` | `rds_parse_egl_sink` | supported | `rdsvideosink` | [ref](https://archive.docs.nvidia.com/metropolis/deepstream/7.1/sdk-api/group__yamlparser__api.html) |
+| `nvds_parse_3d_sink` | `rds_parse_3d_sink` | supported | `rdsvideosink` | [ref](https://archive.docs.nvidia.com/metropolis/deepstream/7.1/sdk-api/group__yamlparser__api.html) |
+| `nvds_parse_file_sink` | `rds_parse_file_sink` | supported | `filesink` | [ref](https://archive.docs.nvidia.com/metropolis/deepstream/7.1/sdk-api/group__yamlparser__api.html) |
+| `nvds_parse_fake_sink` | `rds_parse_fake_sink` | supported | `fakesink` | [ref](https://archive.docs.nvidia.com/metropolis/deepstream/7.1/sdk-api/group__yamlparser__api.html) |
+| `nvds_parse_nvv4l2h264enc` | `rds_parse_h264enc` | supported | `rdsh264enc` | [ref](https://archive.docs.nvidia.com/metropolis/deepstream/7.1/sdk-api/group__yamlparser__api.html) |
+| `nvds_parse_nvv4l2h265enc` | `rds_parse_h265enc` | supported | `rdsh265enc` | [ref](https://archive.docs.nvidia.com/metropolis/deepstream/7.1/sdk-api/group__yamlparser__api.html) |
+| `nvds_parse_source_list` | `rds_parse_source_list` | supported | the `list` key: URIs separated by `;` (or a YAML sequence) | [ref](https://archive.docs.nvidia.com/metropolis/deepstream/7.1/sdk-api/group__yamlparser__api.html) |
+| `nvds_parse_gie_type` | `rds_parse_gie_type` | supported | the `plugin-type` key (0 nvinfer, 1 nvinferserver) | [ref](https://archive.docs.nvidia.com/metropolis/deepstream/7.1/sdk-api/group__yamlparser__api.html) |
+| `nvds_parse_codec_status` | `rds_parse_codec_status` | supported | the `codec` and `enable` keys | [ref](https://archive.docs.nvidia.com/metropolis/deepstream/7.1/sdk-api/group__yamlparser__api.html) |
+
+Not aliased (no Redstream counterpart): `nvds_parse_nvarguscamerasrc`, `nvds_parse_msgbroker`, `nvds_parse_msgconv`,
+`nvds_parse_multiurisrcbin`, `nvds_parse_nvxfer` and `nvds_parse_nvxfer_position`.
 
 ## nvinfer custom parser ABI (nvdsinfer.h, nvdsinfer_custom_impl.h)
 

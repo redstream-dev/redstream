@@ -237,6 +237,7 @@ gst-libs/rds/      libgstrds-1.0 (umbrella header rds.h):
   rds-meta*, rds-osd-types  batch/frame/object/user/display meta, pools, deep copy
   rds-gst-meta       RdsMeta GstMeta on buffers (gst_buffer_get_rds_batch_meta)
   rds-event          stream events (pad added/deleted, stream start/EOS/segment/reset)
+  rds-message        bus messages (the stream-EOS element message rdsstreammux posts)
   rds_compat.h       DeepStream compat header (+ rds-compat-aliases.h, rds-compat-remap.c); rds_compat_infer.h
                      (C++) adds the custom parser ABI names, for parser libraries only
   rds-infer*.h       rdsinfer types (C), its tensor output meta (rds-infer-meta.h) and the custom bbox and classifier
@@ -244,6 +245,9 @@ gst-libs/rds/      libgstrds-1.0 (umbrella header rds.h):
   rds-analytics-meta rdsanalytics' frame and object metas: C++ structs with DeepStream's fields, their copy and
                      release, and a C API over them, in the separate C++ library libgstrds-analytics-1.0
                      (pkg-config redstream-analytics-1.0; exports only rds_analytics_*, rds-analytics.map)
+  rds-yml-parser     rds_parse_* (nvds_yml_parser): element properties from groups of an app's YAML config, in the
+                     separate library libgstrds-yml-parser-1.0 (pkg-config redstream-yml-parser-1.0; needs libyaml,
+                     compiles in gst/common's YAML reader)
   rds-transform      rds_buf_surf_transform: batched crop/scale/colour conversion (NvBufSurfTransform-shaped), and
                      rds_buf_surf_transform_composite (many surfaces into one, NvBufSurfTransformComposite-shaped)
   rds-transform-kernels.hip  its HIP kernels (amdclang++, linked in as an object); their device helpers

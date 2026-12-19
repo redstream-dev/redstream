@@ -127,6 +127,13 @@ test('element_streammux_cpu', element_streammux_exe, args : ['-p', '/cpu/mux'],
 test('element_streammux', element_streammux_exe, args : ['-p', '/gpu/mux'],
   suite : 'gpu', env : test_env, protocol : 'tap', is_parallel : false, timeout : 180, depends : rds_plugins)
 
+# rds_parse_* (libgstrds-yml-parser) on YAML files the test writes, with stock elements and ours.
+if rds_yml_parser_enabled
+  test('yml_parser', executable('yml_parser', 'check' / 'yml_parser.c',
+      dependencies : [rds_yml_parser_dep, rds_dep, gst_dep]),
+    suite : 'cpu', env : test_env, protocol : 'tap', depends : rds_plugins)
+endif
+
 # shared by the pipeline tests
 pipeline_deps = test_deps + [gst_app_dep, gst_video_dep, cc.find_library('m', required : false)]
 

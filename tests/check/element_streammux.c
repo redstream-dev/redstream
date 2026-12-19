@@ -1432,7 +1432,23 @@ test_partial_batch (void)
   pool_free (pool);
 }
 
-/* Once every source is at EOS, EOS goes downstream. */
+/* The next stream-EOS bus message's stream index, or -1 if none comes within 5 s. */
+static gint
+pop_stream_eos_message (GstBus * bus)
+{
+  GstMessage *msg = gst_bus_timed_pop_filtered (bus, 5 * GST_SECOND, GST_MESSAGE_ELEMENT);
+  guint id = 0;
+  gint ret = -1;
+
+  if (msg != NULL && rds_message_parse_stream_eos (msg, &id))
+    ret = (gint) id;
+  if (msg != NULL)
+    gst_message_unref (msg);
+  return ret;
+}
+
+/* Once every source is at EOS, EOS goes downstream. Each source's EOS posts a stream-EOS message with its index,
+ * as nvstreammux does. */
 static void
 test_eos (void)
 {
@@ -1440,11 +1456,14 @@ test_eos (void)
   GstHarness *h, *in[2];
   GstBufferPool *pool;
   GstBuffer *out;
+  GstBus *bus;
   gboolean eos = FALSE;
   gint64 end;
 
   RDS_TEST_REQUIRE_GPU ();
   h = mux_harness ("batch-size=2 width=64 height=64", in_caps, 2, in);
+  bus = gst_bus_new ();
+  gst_element_set_bus (h->element, bus);
   pool = make_pool (in_caps[0]);
   for (guint i = 0; i < 2; i++)
     g_assert_cmpint (gst_harness_push (in[i], rds_frame (pool, i, 0)), ==, GST_FLOW_OK);
@@ -1452,6 +1471,7 @@ test_eos (void)
   gst_buffer_unref (out);
   /* one source ends: the other's next frame goes out alone */
   g_assert_true (gst_harness_push_event (in[0], gst_event_new_eos ()));
+  g_assert_cmpint (pop_stream_eos_message (bus), ==, 0);
   g_assert_cmpint (gst_harness_push (in[1], rds_frame (pool, 2, 33 * GST_MSECOND)), ==, GST_FLOW_OK);
   out = pull_within (h, 5000);
   g_assert_nonnull (out);
@@ -1459,6 +1479,7 @@ test_eos (void)
   g_assert_cmpuint (frame_meta_at (gst_buffer_get_rds_batch_meta (out), 0)->source_id, ==, 1);
   gst_buffer_unref (out);
   g_assert_true (gst_harness_push_event (in[1], gst_event_new_eos ()));
+  g_assert_cmpint (pop_stream_eos_message (bus), ==, 1);
 
   end = g_get_monotonic_time () + 5 * G_TIME_SPAN_SECOND;
   while (!eos && g_get_monotonic_time () < end) {
@@ -1472,6 +1493,8 @@ test_eos (void)
     gst_event_unref (ev);
   }
   g_assert_true (eos);
+  gst_element_set_bus (h->element, NULL);
+  gst_object_unref (bus);
   mux_teardown (h, in, 2);
   pool_free (pool);
 }

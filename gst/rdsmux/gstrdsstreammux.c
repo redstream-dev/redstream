@@ -781,6 +781,8 @@ pad_stream_event (GstRdsStreamMux * self, GstRdsStreamMuxPad * pad, GstEvent * e
       queue_event (self, rds_event_new_stream_eos (pad->index));
       if (reset_frames)
         pad->frame_num = 0;
+      /* As nvstreammux: a stream-EOS message on the bus when a sink pad receives EOS. */
+      gst_element_post_message (GST_ELEMENT (self), rds_message_new_stream_eos (GST_OBJECT (self), pad->index));
       break;
     }
     default:

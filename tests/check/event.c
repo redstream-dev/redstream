@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <gst/check/gstharness.h>
 #include <rds/rds-event.h>
+#include <rds/rds-message.h>
 
 #define N_TYPES 6
 
@@ -380,11 +381,43 @@ test_passes_elements (void)
   check_passes ("identity");
 }
 
+/* The stream-EOS bus message (gst-nvmessage's counterpart): an element message carrying the stream index. */
+static void
+test_message_stream_eos (void)
+{
+  GstElement *src = gst_element_factory_make ("fakesrc", NULL);
+  GstMessage *m = rds_message_new_stream_eos (GST_OBJECT (src), 3);
+  GstMessage *other = gst_message_new_element (GST_OBJECT (src), gst_structure_new_empty ("other"));
+  GstMessage *eos = gst_message_new_eos (GST_OBJECT (src));
+  guint id = 99;
+
+  g_assert_nonnull (m);
+  g_assert_cmpint (GST_MESSAGE_TYPE (m), ==, GST_MESSAGE_ELEMENT);
+  g_assert_true (GST_MESSAGE_SRC (m) == GST_OBJECT (src));
+  g_assert_true (rds_message_is_stream_eos (m));
+  g_assert_true (rds_message_parse_stream_eos (m, &id));
+  g_assert_cmpuint (id, ==, 3);
+  g_assert_true (rds_message_parse_stream_eos (m, NULL));
+
+  id = 99;
+  g_assert_false (rds_message_is_stream_eos (other));
+  g_assert_false (rds_message_parse_stream_eos (other, &id));
+  g_assert_false (rds_message_is_stream_eos (eos));
+  g_assert_false (rds_message_parse_stream_eos (eos, &id));
+  g_assert_cmpuint (id, ==, 99);
+
+  gst_message_unref (m);
+  gst_message_unref (other);
+  gst_message_unref (eos);
+  gst_object_unref (src);
+}
+
 int
 main (int argc, char **argv)
 {
   gst_init (&argc, &argv);
   g_test_init (&argc, &argv, NULL);
+  g_test_add_func ("/event/message-stream-eos", test_message_stream_eos);
   g_test_add_func ("/event/round-trip", test_round_trip);
   g_test_add_func ("/event/wrong-type", test_wrong_type);
   g_test_add_func ("/event/switchable", test_switchable);
